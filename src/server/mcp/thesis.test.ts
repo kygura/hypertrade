@@ -44,6 +44,16 @@ describe("thesis MCP tools", () => {
     expect(await store.list()).toEqual([]);
   });
 
+  test("a revise that lost a race is a ToolInputError naming the conflict, so the agent re-reads and retries", async () => {
+    const { run, store } = tools();
+    const both = await Promise.allSettled([run("thesis_revise", rev()), run("thesis_revise", rev({ key: "eth" }))]);
+    const lost = both.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    expect(lost).toHaveLength(1);
+    expect(lost[0]!.reason).toBeInstanceOf(ToolInputError);
+    expect(lost[0]!.reason.message).toMatch(/^conflict: .*re-read it and retry/);
+    expect(await store.listOpen()).toHaveLength(1);
+  });
+
   test("tools/call over JSON-RPC returns the structured result", async () => {
     const store = new MemoryThesisStore();
     const registry = { tools: thesisTools(() => store, () => NOW), serverInfo: { name: "t", version: "1" } };

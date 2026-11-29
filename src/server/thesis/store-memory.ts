@@ -1,6 +1,8 @@
 import type { LedgerClaim, LedgerEvidence, LedgerThesis, LedgerThesisStatus, ThesisRevision, ThesisSubject } from "../../shared/thesisLedger.js";
 import {
+  alertHealed,
   applyCheck,
+  isAlertStatus,
   byUpdatedNewest,
   checkWrite,
   DEFAULT_LIST_LIMIT,
@@ -8,6 +10,7 @@ import {
   parseSubject,
   parseWrite,
   readMemory,
+  ThesisConflictError,
   ThesisStoreError,
   type ClaimCheck,
   type RevisionWrite,
@@ -24,6 +27,8 @@ export class MemoryThesisStore implements ThesisStore {
   private revisions: ThesisRevision[] = [];
   private claims: LedgerClaim[] = [];
   private evidence: LedgerEvidence[] = [];
+  /** Claim id → when its current break was alerted (thesis_claims.alerted_at). */
+  private alerted = new Map<string, string>();
 
   async getOpen(subject: ThesisSubject) {
     const s = parseSubject(subject);
@@ -53,8 +58,9 @@ export class MemoryThesisStore implements ThesisStore {
     const subject = parseSubject(thesis.subject);
     const w = parseWrite(write);
     if (w.revision.thesisId !== thesis.id) throw new ThesisStoreError("revision belongs to another thesis");
-    if (this.theses.has(thesis.id)) throw new ThesisStoreError(`thesis ${thesis.id} already exists`);
-    if (await this.getOpen(subject)) throw new ThesisStoreError(`${subject.kind} ${subject.key} already has an open thesis`);
+    // Check and apply with no await between them, so two interleaved creates cannot both pass (the pg twin's unique index).
+    if (this.theses.has(thesis.id)) throw new ThesisConflictError(`thesis ${thesis.id} already exists`);
+    if ([...this.theses.values()].some((x) => x.status === "open" && same(x.subject, subject))) throw new ThesisConflictError(`${subject.kind} ${subject.key} already has an open thesis`);
     checkWrite(null, [], w);
     return this.apply({ id: thesis.id, subject, status: "open", stance: w.revision.stance, headRev: 0, createdAt: w.revision.at, updatedAt: w.revision.at }, w);
   }
@@ -89,7 +95,19 @@ export class MemoryThesisStore implements ThesisStore {
     const i = this.claims.findIndex((c) => c.id === claimId);
     if (i < 0) return null;
     this.claims[i] = applyCheck(this.claims[i]!, check);
+    if (alertHealed(this.claims[i]!.status)) this.alerted.delete(claimId);
     return clone(this.claims[i]!);
+  }
+
+  async pendingAlerts(thesisId: string) {
+    return this.claims.filter((c) => c.thesisId === thesisId && c.retiredRev === null && isAlertStatus(c.status) && !this.alerted.has(c.id)).map(clone);
+  }
+
+  async markAlerted(claimId: string, status: LedgerClaim["status"], at: string) {
+    const c = this.claims.find((x) => x.id === claimId);
+    if (!c || c.status !== status || this.alerted.has(claimId)) return false;
+    this.alerted.set(claimId, iso(at));
+    return true;
   }
 
   async appendEvidence(evidence: LedgerEvidence) {

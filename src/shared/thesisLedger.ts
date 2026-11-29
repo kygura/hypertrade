@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { AgentSourceSchema } from "./agentRecords.js";
+import { canonicalCoin } from "./assetClass.js";
 import { AssetSchema, HttpsUrlSchema, ThesisCheckSchema, ThesisClaimSchema, ThesisEvidenceSchema, ThesisSchema } from "./intel.js";
 
 // Thesis ledger contract: one living thesis per subject (an asset or a theme), revised by an agent or the operator.
@@ -13,9 +14,13 @@ const RunId = z.string().trim().min(1).max(120);
 
 export const THESIS_LIMITS = { summary: 2000, reason: 1000, claimText: 600, note: 500, addClaims: 12, retireClaims: 50, evidence: 30 } as const;
 
-/** Asset key: the coin symbol as elsewhere in the app (AssetSchema). Theme key: a lowercase slug ("eth-etf-flows"). */
+/**
+ * Asset key: the coin symbol as elsewhere in the app (AssetSchema), canonicalised to Hyperliquid's spelling
+ * (canonicalCoin: "eth" → "ETH", "XYZ:tsla" → "xyz:TSLA") so every entry point names one subject one way.
+ * Theme key: a lowercase slug ("eth-etf-flows").
+ */
 export const ThesisSubjectSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("asset"), key: AssetSchema.min(1) }).strict(),
+  z.object({ kind: z.literal("asset"), key: AssetSchema.min(1).transform(canonicalCoin) }).strict(),
   z.object({ kind: z.literal("theme"), key: z.string().max(64).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "theme key must be a lowercase slug") }).strict(),
 ]);
 export type ThesisSubject = z.infer<typeof ThesisSubjectSchema>;

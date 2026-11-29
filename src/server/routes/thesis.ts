@@ -12,7 +12,8 @@ import { body, failure, invalid } from "./intel/http.js";
 //   GET  /api/thesis/:kind/:key             ThesisMemory (open thesis, else the latest one: check thesis.status); 404 when none
 //   POST /api/thesis/:kind/:key/revise      RevisionInput -> { thesis, revision, created, addedClaims } (cookie or the
 //                                           LAB_API_TOKEN bearer). author is the credential (bearer: agent, cookie: operator);
-//                                           web sources are always stored observed:false. 400 bad body, 404/409/422 ledger refusals.
+//                                           web sources are always stored observed:false. 400 bad body, 404/409/422 ledger refusals
+//                                           (409 code conflict: a concurrent write won; re-read and retry).
 //   POST /api/thesis/:id/close              { reason } -> { thesis }, operator cookie only (auth.ts)
 
 export interface ThesisRouteDeps {
@@ -24,7 +25,7 @@ export interface ThesisRouteDeps {
 
 export const defaultThesisRouteDeps = (): ThesisRouteDeps => ({ store: () => thesisStore(), now: () => new Date(), isOperator: hasSession });
 
-const STATUS: Record<LedgerErrorCode, 404 | 409 | 422> = { not_found: 404, not_open: 409, retire_not_live: 422, bad_claim_ref: 422, no_invalidation: 422 };
+const STATUS: Record<LedgerErrorCode, 404 | 409 | 422> = { not_found: 404, not_open: 409, conflict: 409, retire_not_live: 422, bad_claim_ref: 422, no_invalidation: 422 };
 const CloseSchema = z.object({ reason: z.string().trim().min(1).max(1000) }).strict();
 
 export function thesisRoutes(deps: ThesisRouteDeps = defaultThesisRouteDeps()) {

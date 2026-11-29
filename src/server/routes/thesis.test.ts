@@ -66,6 +66,15 @@ describe("/thesis routes", () => {
     expect(await store.list()).toEqual([]);
   });
 
+  test("a revise that lost a race is 409 conflict (both twins' store conflict), not 500", async () => {
+    const { app, store } = setup();
+    const [a, b] = await Promise.all([app.request("/thesis/asset/ETH/revise", post(first())), app.request("/thesis/asset/eth/revise", post(first()))]);
+    expect([a.status, b.status].sort()).toEqual([201, 409]);
+    const lost = (a.status === 409 ? a : b).json();
+    expect(await lost).toMatchObject({ code: "conflict", error: expect.stringContaining("re-read") });
+    expect(await store.listOpen()).toHaveLength(1);
+  });
+
   test("GET /thesis lists with head and live claims; filters by status; bad query is 400", async () => {
     const { app } = setup();
     expect(await (await app.request("/thesis")).json()).toEqual({ items: [] });

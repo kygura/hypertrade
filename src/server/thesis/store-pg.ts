@@ -1,6 +1,7 @@
 import type { LedgerClaim, LedgerEvidence, LedgerThesis, LedgerThesisStatus, ThesisRevision, ThesisSubject } from "../../shared/thesisLedger.js";
 import { pgDb, type Db } from "../platform/store-pg.js";
 import {
+  alertHealed,
   applyCheck,
   checkWrite,
   DEFAULT_LIST_LIMIT,
@@ -8,14 +9,16 @@ import {
   parseSubject,
   parseWrite,
   readMemory,
+  ThesisConflictError,
   ThesisStoreError,
   type ClaimCheck,
   type RevisionWrite,
   type ThesisStore,
 } from "./store.js";
 
-// Postgres twin (db/migrations/031_thesis_ledger.sql). Params stay scalars: jsonb goes in as `$N::text::jsonb`
-// (postgres.js with fetch_types off would encode a jsonb-typed param twice), and there are no array params.
+// Postgres twin (db/migrations/031_thesis_ledger.sql, 032_thesis_claim_alerted.sql). Params stay scalars: jsonb goes
+// in as `$N::text::jsonb` (postgres.js with fetch_types off would encode a jsonb-typed param twice), and there are no
+// array params.
 
 const J = (v: unknown) => JSON.stringify(v);
 const iso = (d: unknown) => new Date(d as string).toISOString();
@@ -82,15 +85,17 @@ export class PgThesisStore implements ThesisStore {
     const w = parseWrite(write);
     if (w.revision.thesisId !== thesis.id) throw new ThesisStoreError("revision belongs to another thesis");
     checkWrite(null, [], w);
+    const taken = () => new ThesisConflictError(`${subject.kind} ${subject.key} already has an open thesis, or thesis ${thesis.id} exists`);
     return this.db.tx(async (db) => {
-      // The partial unique index is the backstop for two creates racing past this read.
-      const taken = await db.query(`select 1 from thesis_views where id = $1 or (subject_kind = $2 and subject_key = $3 and status = 'open')`, [thesis.id, subject.kind, subject.key]);
-      if (taken.length) throw new ThesisStoreError(`${subject.kind} ${subject.key} already has an open thesis, or thesis ${thesis.id} exists`);
+      // The partial unique index is the backstop for two creates racing past this read (23505 → the same conflict).
+      if ((await db.query(`select 1 from thesis_views where id = $1 or (subject_kind = $2 and subject_key = $3 and status = 'open')`, [thesis.id, subject.kind, subject.key])).length) throw taken();
       await db.query(
         `insert into thesis_views (${THESIS_COLS}) values ($1, $2, $3, 'open', $4, 1, $5::timestamptz, $5::timestamptz)`,
         [thesis.id, subject.kind, subject.key, w.revision.stance, w.revision.at],
       );
       return this.apply(db, w);
+    }).catch((e) => {
+      throw (e as { code?: unknown })?.code === "23505" ? taken() : e;
     });
   }
 
@@ -132,11 +137,27 @@ export class PgThesisStore implements ThesisStore {
       const [r] = await db.query<any>(`select ${CLAIM_COLS} from thesis_claims where id = $1 for update`, [claimId]);
       if (!r) return null;
       const next = applyCheck(toClaim(r), check);
-      await db.query(`update thesis_claims set status = $2, checked_at = $3::timestamptz, last_value = $4::text::jsonb where id = $1`, [
-        claimId, next.status, next.checkedAt, next.lastValue === null ? null : J(next.lastValue),
-      ]);
+      await db.query(
+        `update thesis_claims set status = $2, checked_at = $3::timestamptz, last_value = $4::text::jsonb,
+           alerted_at = case when $5::boolean then null else alerted_at end where id = $1`,
+        [claimId, next.status, next.checkedAt, next.lastValue === null ? null : J(next.lastValue), alertHealed(next.status)],
+      );
       return next;
     });
+  }
+
+  async pendingAlerts(thesisId: string) {
+    const rows = await this.db.query<any>(
+      `select ${CLAIM_COLS} from thesis_claims
+       where thesis_id = $1 and retired_rev is null and status in ('contradicted', 'triggered') and alerted_at is null order by seq`,
+      [thesisId],
+    );
+    return rows.map(toClaim);
+  }
+
+  async markAlerted(claimId: string, status: LedgerClaim["status"], at: string) {
+    const rows = await this.db.query(`update thesis_claims set alerted_at = $3::timestamptz where id = $1 and status = $2 and alerted_at is null returning id`, [claimId, status, iso(at)]);
+    return rows.length > 0;
   }
 
   async appendEvidence(evidence: LedgerEvidence) {

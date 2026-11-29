@@ -127,6 +127,36 @@ describe("revise", () => {
     await expect(revise(store, { kind: "theme", key: "Not A Slug" }, first(), deps)).rejects.toThrow();
     expect(await dump(store)).toEqual([]);
   });
+
+  test("an asset key is one subject however it is spelled (eth/ETH, XYZ:tsla/xyz:TSLA)", async () => {
+    const { store, deps } = harness();
+    await revise(store, { kind: "asset", key: "eth" }, first(), deps);
+    const b = await revise(store, { kind: "asset", key: "ETH" }, first({ addClaims: [], evidence: [] }), deps);
+    expect(b).toMatchObject({ created: false, revision: { rev: 2 }, thesis: { subject: { kind: "asset", key: "ETH" } } });
+    await revise(store, { kind: "asset", key: "XYZ:tsla" }, first(), deps);
+    expect((await revise(store, { kind: "asset", key: "xyz:TSLA" }, first({ addClaims: [], evidence: [] }), deps)).revision.rev).toBe(2);
+    expect((await store.listOpen()).map((t) => t.subject.key).sort()).toEqual(["ETH", "xyz:TSLA"]);
+  });
+
+  test("a write that lost a race is LedgerError conflict, nothing written", async () => {
+    const { store, deps } = harness();
+    // Two creates for one subject: both read "no open thesis", one wins.
+    const both = await Promise.allSettled([revise(store, BTC, first(), deps), revise(store, BTC, first(), deps)]);
+    expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const lost = both.find((r): r is PromiseRejectedResult => r.status === "rejected")!.reason;
+    expect(lost).toBeInstanceOf(LedgerError);
+    expect(lost.code).toBe("conflict");
+    // A stale read: the head moved between revise's read and its write.
+    const stale: ThesisStore = Object.assign(Object.create(store) as ThesisStore, {
+      getOpen: async (s: ThesisSubject) => {
+        const t = await store.getOpen(s);
+        return t && { ...t, headRev: t.headRev - 1 };
+      },
+    });
+    const before = await dump(store);
+    await expect(revise(stale, BTC, first({ addClaims: [], evidence: [] }), deps)).rejects.toMatchObject({ name: "LedgerError", code: "conflict" });
+    expect(await dump(store)).toEqual(before);
+  });
 });
 
 describe("recheck", () => {

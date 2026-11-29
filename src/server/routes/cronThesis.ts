@@ -10,7 +10,8 @@ import { defaultIntelDeps } from "./intel/index.js";
 // POST /api/cron/thesis-recheck, every 15 min at :13 (db/cron/schedule.sql; the in-process cron at the same minutes),
 // cron token: rechecks every open ledger thesis (thesis/recheckJob.ts) and pushes each new break once. Leased
 // (sync_state '_thesis'/'recheck') with a database; without one the in-memory ledger is rechecked unleased (the
-// in-process cron runs one job at a time). 200 {skipped} when leased, 500 when a thesis failed or on the hard stop.
+// in-process cron runs one job at a time). 200 {skipped} when leased, 500 when a thesis failed (its recheck or its
+// alert's send) or on the hard stop.
 
 const THESIS_HARD_STOP_MS = 120_000;
 const THESIS_LEASE_MS = THESIS_HARD_STOP_MS + 60_000;
@@ -40,7 +41,7 @@ export const runThesisCron = (deps: CronThesisDeps) =>
     tag: "thesis", hasDb: () => true, lease: deps.lease, leaseMs: THESIS_LEASE_MS, hardStopMs: deps.hardStopMs ?? THESIS_HARD_STOP_MS,
     job: async () => {
       const r = await recheckOpenTheses(deps.job());
-      if (r.errors.length) throw new Error(`${r.errors.length} of ${r.errors.length + r.checked} theses failed: ${r.errors[0]!.thesisId}: ${r.errors[0]!.error}`.slice(0, 500));
+      if (r.errors.length) throw new Error(`${r.errors.length} thesis error(s), ${r.checked} rechecked: ${r.errors[0]!.thesisId}: ${r.errors[0]!.error}`.slice(0, 500));
       return { ...r };
     },
   });

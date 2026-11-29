@@ -2,12 +2,13 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { migrate } from "../../../db/migrate.js";
 import type { LedgerClaim, LedgerEvidence, ThesisRevision, ThesisSubject } from "../../shared/thesisLedger.js";
 import { ThesisMemorySchema } from "../../shared/thesisLedger.js";
+import type { Db } from "../platform/store-pg.js";
 import { newPglite, pgliteDb } from "../testing/pglite.js";
-import { ThesisStoreError, thesisStore, type RevisionWrite, type ThesisStore } from "./store.js";
+import { ThesisConflictError, ThesisStoreError, thesisStore, type RevisionWrite, type ThesisStore } from "./store.js";
 import { MemoryThesisStore } from "./store-memory.js";
 import { PgThesisStore } from "./store-pg.js";
 
-// Store parity: one scenario through MemoryThesisStore and PgThesisStore (031_thesis_ledger.sql on PGlite, applied
+// Store parity: one scenario through MemoryThesisStore and PgThesisStore (031/032 thesis migrations on PGlite, applied
 // by db/migrate.ts). The assertions run against both, then their outputs must match call for call.
 
 const t = (h: number) => new Date(Date.UTC(2026, 10, 1, h)).toISOString();
@@ -49,15 +50,17 @@ async function scenario(s: ThesisStore): Promise<Record<string, unknown>> {
   expect(t1).toEqual({ id: "t1", subject: BTC, status: "open", stance: "long", headRev: 1, createdAt: t(1), updatedAt: t(1) });
   expect(await s.getOpen(BTC)).toEqual(t1);
   expect(await s.getById("t1")).toEqual(t1);
-  // One open thesis per subject; a failed create leaves nothing behind.
-  await refused(s.create({ id: "t9", subject: BTC }, write({ revision: rev("t9", 1), addClaims: [claim("c9", "t9", 1)] })));
+  // One open thesis per subject (a conflict: re-read and retry); a failed create leaves nothing behind.
+  await expect(s.create({ id: "t9", subject: BTC }, write({ revision: rev("t9", 1), addClaims: [claim("c9", "t9", 1)] }))).rejects.toBeInstanceOf(ThesisConflictError);
+  // The asset key is canonical: "btc" is the same subject.
+  await expect(s.create({ id: "t9", subject: { kind: "asset", key: "btc" } }, write({ revision: rev("t9", 1) }))).rejects.toBeInstanceOf(ThesisConflictError);
   await refused(s.create({ id: "t9", subject: ETF }, write({ revision: rev("t9", 2) })));
   expect(await s.getById("t9")).toBeNull();
   expect(await s.listClaims("t9")).toEqual([]);
   await expect(s.create({ id: "t9", subject: { kind: "theme", key: "Not A Slug" } }, write({ revision: rev("t9", 1) }))).rejects.toThrow();
 
   // appendRevision: head + 1 only, retire only live claims, evidence only for known claims; a refusal writes nothing
-  await refused(s.appendRevision(write({ revision: rev("t1", 3) })));
+  await expect(s.appendRevision(write({ revision: rev("t1", 3) }))).rejects.toBeInstanceOf(ThesisConflictError); // stale head
   await refused(s.appendRevision(write({ revision: rev("nope", 2) })));
   await refused(s.appendRevision(write({ revision: rev("t1", 2), addClaims: [claim("c3", "t1", 2)], retireClaimIds: ["ghost"] })));
   await refused(s.appendRevision(write({ revision: rev("t1", 2), addClaims: [claim("c1", "t1", 2)] })));
@@ -104,6 +107,24 @@ async function scenario(s: ThesisStore): Promise<Record<string, unknown>> {
   await expect(s.setClaimCheck("c1", { status: "triggered", checkedAt: t(4), lastValue: 1 })).rejects.toThrow();
   expect((await s.listClaims("t1", { live: true })).map((c) => c.status)).toEqual(["supported", "clear", "unknown"]);
 
+  // Alert marks: a break is pending until marked; unknown keeps the mark, a heal clears it so the next break is new.
+  expect(await s.pendingAlerts("t1")).toEqual([]);
+  await s.setClaimCheck("c3", { status: "contradicted", checkedAt: t(3), lastValue: 59000 });
+  put("pending", await s.pendingAlerts("t1"));
+  expect((await s.pendingAlerts("t1")).map((c) => [c.id, c.status])).toEqual([["c3", "contradicted"]]);
+  expect(await s.markAlerted("c3", "supported", t(3))).toBe(false); // not its status any more
+  expect(await s.markAlerted("c3", "contradicted", t(3))).toBe(true);
+  expect(await s.markAlerted("c3", "contradicted", t(3))).toBe(false);
+  expect(await s.markAlerted("ghost", "contradicted", t(3))).toBe(false);
+  expect(await s.pendingAlerts("t1")).toEqual([]);
+  await s.setClaimCheck("c3", { status: "unknown", checkedAt: t(3), lastValue: null });
+  await s.setClaimCheck("c3", { status: "contradicted", checkedAt: t(3), lastValue: 59000 });
+  expect(await s.pendingAlerts("t1")).toEqual([]);
+  await s.setClaimCheck("c3", { status: "supported", checkedAt: t(3), lastValue: 61000 });
+  await s.setClaimCheck("c3", { status: "contradicted", checkedAt: t(3), lastValue: 59000 });
+  expect((await s.pendingAlerts("t1")).map((c) => c.id)).toEqual(["c3"]);
+  await s.setClaimCheck("c3", { status: "unknown", checkedAt: t(3), lastValue: null });
+
   // appendEvidence: idempotent on (thesis, dedupeKey)
   const tape: LedgerEvidence = {
     id: "e6", thesisId: "t1", claimId: "c1", kind: "tape", polarity: "confirms", at: t(3), runId: null, note: "unknown → supported", dedupeKey: `tape:c1:supported:${t(3)}`,
@@ -149,6 +170,17 @@ async function scenario(s: ThesisStore): Promise<Record<string, unknown>> {
   expect(put("close", await s.appendRevision(write({ revision: rev("t3", 2, { at: t(8), author: "operator", runId: null }), status: "closed" })))).toMatchObject({ status: "closed", headRev: 2, updatedAt: t(8) });
   put("list.end", await s.list());
   expect((await s.list()).map((x) => [x.id, x.status])).toEqual([["t3", "closed"], ["t1", "invalidated"], ["t2", "open"]]);
+
+  // Two creates for one free subject at once: exactly one wins, the other is a conflict, one thesis is open.
+  const SOL: ThesisSubject = { kind: "asset", key: "SOL" };
+  const race = await Promise.allSettled(
+    ["t4", "t5"].map((id) => s.create({ id, subject: SOL }, write({ revision: rev(id, 1, { at: t(9) }), addClaims: [claim(`i-${id}`, id, 1, "invalidation")] }))),
+  );
+  expect(race.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+  const lost = race.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+  expect(lost).toHaveLength(1);
+  expect(lost[0]!.reason).toBeInstanceOf(ThesisConflictError);
+  expect((await s.listOpen()).filter((x) => x.subject.key === "SOL")).toHaveLength(1);
   return out;
 }
 
@@ -166,6 +198,17 @@ describe("ThesisStore parity", () => {
     expect(Object.keys(pg)).toEqual(Object.keys(mem));
     for (const k of Object.keys(mem)) expect({ [k]: pg[k] }).toEqual({ [k]: mem[k] });
   });
+});
+
+test("pg: a create that raced past the open-subject read hits the unique index and is the same conflict", async () => {
+  const db = pgliteDb(newPglite());
+  await migrate(db, () => {});
+  // Hide the pre-insert read, as when two transactions both read before either inserts.
+  const blind = (d: Db): Db => ({ ...d, query: (text, params) => (text.startsWith("select 1 from thesis_views") ? Promise.resolve([]) : d.query(text, params)), tx: (fn) => d.tx((x) => fn(blind(x))) });
+  const s = new PgThesisStore(blind(db));
+  await s.create({ id: "t1", subject: BTC }, write({ revision: rev("t1", 1) }));
+  await expect(s.create({ id: "t2", subject: BTC }, write({ revision: rev("t2", 1) }))).rejects.toBeInstanceOf(ThesisConflictError);
+  expect((await s.listOpen()).map((x) => x.id)).toEqual(["t1"]);
 });
 
 test("thesisStore() is one in-memory store without a database", () => {

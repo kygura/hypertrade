@@ -77,6 +77,75 @@ describe("recheckOpenTheses", () => {
     expect(h.sent).toHaveLength(1);
   });
 
+  test("a failed send is an error and is retried next pass, then never again", async () => {
+    const h = await harness();
+    await recheckOpenTheses(h.deps);
+    h.tape.mark = 58000;
+    h.tick();
+    let down = true;
+    const notifier = { channels: ["test"], send: async (a: Alert) => (down ? Promise.reject(new Error("push down")) : (h.sent.push(a), ["test"])) };
+    const deps = { ...h.deps, notifier };
+    const r1 = await recheckOpenTheses(deps);
+    expect(r1).toMatchObject({ flips: 1, alerts: 0 });
+    expect(r1.errors).toEqual([{ thesisId: h.thesis.id, error: expect.stringContaining("send failed") }]);
+    down = false;
+    h.tick();
+    expect(await recheckOpenTheses(deps)).toMatchObject({ flips: 0, alerts: 1, errors: [] });
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.body).toContain("Claim contradicted: price is above 60k. Observed 58000 (");
+    h.tick();
+    expect(await recheckOpenTheses(deps)).toMatchObject({ alerts: 0, errors: [] });
+    expect(h.sent).toHaveLength(1);
+  });
+
+  test("an invalidation whose send failed is still pushed once from the invalidated thesis", async () => {
+    const h = await harness();
+    await recheckOpenTheses(h.deps);
+    h.tape.mark = 54000;
+    h.tick();
+    const send = h.deps.notifier!.send;
+    expect(await recheckOpenTheses({ ...h.deps, notifier: { channels: ["test"], send: async () => [] } })).toMatchObject({ invalidated: 1, alerts: 0, errors: [{ thesisId: h.thesis.id }] });
+    h.tick();
+    expect(await recheckOpenTheses({ ...h.deps, notifier: { channels: ["test"], send } })).toMatchObject({ checked: 0, alerts: 1, errors: [] });
+    expect(h.sent.map((a) => a.title)).toEqual(["Thesis invalidated: BTC"]);
+    expect(await recheckOpenTheses(h.deps)).toMatchObject({ alerts: 0 });
+    expect(h.sent).toHaveLength(1);
+  });
+
+  test("a crash between the tape row and the status still alerts the break once", async () => {
+    const h = await harness();
+    await recheckOpenTheses(h.deps);
+    h.tape.mark = 58000;
+    h.tick();
+    let crash = true;
+    const store: ThesisStore = Object.assign(Object.create(h.store) as ThesisStore, {
+      setClaimCheck: async (...a: Parameters<ThesisStore["setClaimCheck"]>) => {
+        if (crash && a[1].status === "contradicted") throw new Error("crashed after appendEvidence");
+        return h.store.setClaimCheck(...a);
+      },
+    });
+    expect((await recheckOpenTheses({ ...h.deps, store })).errors).toHaveLength(1);
+    crash = false;
+    // Same reading: the repeated flip's tape row is deduped (evidenceId null), and the break is still pushed.
+    const r = await recheckOpenTheses({ ...h.deps, store });
+    expect(r).toMatchObject({ flips: 1, alerts: 1, errors: [] });
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.body).toContain("Claim contradicted: price is above 60k. Observed 58000");
+    expect(await recheckOpenTheses({ ...h.deps, store })).toMatchObject({ alerts: 0 });
+    expect(h.sent).toHaveLength(1);
+  });
+
+  test("contradicted → supported → contradicted is two breaks: two pushes in total", async () => {
+    const h = await harness();
+    await recheckOpenTheses(h.deps);
+    for (const mark of [58000, 58000, 61000, 61000, 58000, 58000]) {
+      h.tape.mark = mark;
+      h.tick();
+      await recheckOpenTheses(h.deps);
+    }
+    expect(h.sent.map((a) => a.title)).toEqual(["Thesis claim broke: BTC", "Thesis claim broke: BTC"]);
+  });
+
   test("one thesis failing does not stop the others", async () => {
     const h = await harness();
     await revise(h.store, { kind: "asset", key: "ETH" }, {

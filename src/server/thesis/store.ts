@@ -45,8 +45,12 @@ export interface ThesisStore {
   create(thesis: { id: string; subject: ThesisSubject }, write: RevisionWrite): Promise<LedgerThesis>;
   /** Revision head + 1 on an open thesis: bumps headRev/stance/updatedAt, adds and retires claims, inserts evidence. */
   appendRevision(write: RevisionWrite): Promise<LedgerThesis>;
-  /** The outcome of a recheck. Null when the claim does not exist. */
+  /** The outcome of a recheck. Null when the claim does not exist. A status that heals (alertHealed) clears the alert mark. */
   setClaimCheck(claimId: string, check: ClaimCheck): Promise<LedgerClaim | null>;
+  /** Live claims of the thesis in a break status (contradicted / triggered) not yet alerted for that break, insertion order. */
+  pendingAlerts(thesisId: string): Promise<LedgerClaim[]>;
+  /** Records that the break was alerted: only while the claim is still in `status` and unmarked. False otherwise. */
+  markAlerted(claimId: string, status: LedgerClaim["status"], at: string): Promise<boolean>;
   /** Idempotent on (thesisId, dedupeKey): false when the key was already there. */
   appendEvidence(evidence: LedgerEvidence): Promise<boolean>;
   /** Closes or invalidates without a revision. Null when the thesis does not exist. */
@@ -63,7 +67,16 @@ export interface ThesisStore {
 
 /** A write the store refuses; nothing was written. */
 export class ThesisStoreError extends Error {
-  override readonly name = "ThesisStoreError";
+  override readonly name: string = "ThesisStoreError";
+}
+
+/**
+ * The write was built from a stale read: another writer got there first (the subject already has an open thesis,
+ * the head moved, the thesis is no longer open, a claim is no longer live). Nothing was written; re-read and retry.
+ * Both twins throw it for the same cases; the pg twin also maps a unique violation (23505) from racing creates.
+ */
+export class ThesisConflictError extends ThesisStoreError {
+  override readonly name = "ThesisConflictError";
 }
 
 export const DEFAULT_LIST_LIMIT = 50;
@@ -96,15 +109,25 @@ export function parseWrite(w: RevisionWrite): Required<Omit<RevisionWrite, "stat
  */
 export function checkWrite(thesis: LedgerThesis | null, claims: Pick<LedgerClaim, "id" | "retiredRev">[], w: ReturnType<typeof parseWrite>): void {
   const bad = (msg: string) => new ThesisStoreError(msg);
-  if (thesis && thesis.status !== "open") throw bad(`thesis ${thesis.id} is ${thesis.status}`);
+  const stale = (msg: string) => new ThesisConflictError(msg);
+  if (thesis && thesis.status !== "open") throw stale(`thesis ${thesis.id} is ${thesis.status}`);
   const want = (thesis?.headRev ?? 0) + 1;
-  if (w.revision.rev !== want) throw bad(`revision ${w.revision.rev} is not head + 1 (${want})`);
+  if (w.revision.rev !== want) throw stale(`revision ${w.revision.rev} is not head + 1 (${want})`);
   const known = new Map(claims.map((c) => [c.id, c]));
   for (const c of w.addClaims) if (known.has(c.id)) throw bad(`claim ${c.id} already exists`);
-  for (const id of w.retireClaimIds) if (known.get(id)?.retiredRev !== null) throw bad(`claim ${id} is not live on this thesis`);
+  for (const id of w.retireClaimIds) if (known.get(id)?.retiredRev !== null) throw stale(`claim ${id} is not live on this thesis`);
   const added = new Set(w.addClaims.map((c) => c.id));
   for (const e of w.evidence) if (e.claimId !== null && !known.has(e.claimId) && !added.has(e.claimId)) throw bad(`evidence ${e.id} names an unknown claim`);
 }
+
+/** A claim breaks when contradicted (claim) or triggered (invalidation); each break is alerted once. */
+export const ALERT_STATUSES = ["contradicted", "triggered"] as const;
+export const isAlertStatus = (s: string) => (ALERT_STATUSES as readonly string[]).includes(s);
+/**
+ * A check to supported / clear ends the break, so the next break alerts again. Unknown (no reading) keeps the mark:
+ * a data gap between two readings of the same break is not a new break.
+ */
+export const alertHealed = (s: string) => s === "supported" || s === "clear";
 
 /** Merges a recheck outcome into a claim; throws when the status does not fit the claim's kind. */
 export const applyCheck = (c: LedgerClaim, check: ClaimCheck): LedgerClaim => parseClaim({ ...c, ...check } as LedgerClaim);

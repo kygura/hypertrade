@@ -1,3 +1,4 @@
+import { canonicalCoin } from "../../../shared/assetClass.js";
 import { fetchCandles, fetchFundingPage, HL_FUNDING_PAGE, HL_MAX_CANDLES, type FundingPoint } from "../../../shared/hl-client.js";
 import { FRED_SERIES } from "../../collectors/fred.js";
 import { databaseUrl, getCandles, getFunding, seriesRange } from "../../db.js";
@@ -186,8 +187,8 @@ const SWEEP_HISTORY_DAYS = 140;
 const CANDLE_KEYS = new Set(["price", "open", "high", "low", "volume", "range", "sweep"]);
 const GLOBAL_SERIES = new Map(GLOBAL.map((g) => [g[0], g[5]]));
 
-/** HL coin names are uppercase except the k-prefixed thousands (kPEPE). */
-export const htCoin = (asset: string): string => (/^k[A-Z]/.test(asset) ? asset : asset.toUpperCase());
+/** HL coin names are uppercase except the k-prefixed thousands (kPEPE); HIP-3 dex prefixes lowercase. */
+export const htCoin = canonicalCoin;
 
 export function createHtProvider(deps: HtDeps = defaultHtDeps): LabProvider {
   const ensured = new Map<string, { fromMs: number; at: number; p: Promise<void> }>();

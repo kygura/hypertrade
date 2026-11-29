@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { checkText, fmtNum, groupClaims, markText, memoryAttention, needsAttention, observedText, recordLink, safeHref, sortEvidence, thesisMarks, thesisMetaLine, triggeredClaims, evidenceClaimText } from './thesisLogic'
 import { memory, T_NOW } from './thesisFixtures'
-import type { ThesisListItem } from '../../lib/thesis'
+import { markableTheses, THESIS_LIST_LIMIT, type ThesisListItem } from '../../lib/thesis'
 
 describe('checkText', () => {
   test('renders each check kind', () => {
@@ -85,5 +85,18 @@ describe('thesisMarks', () => {
   test('an open thesis wins over an invalidated one for the same coin', () => {
     const marks = thesisMarks([item('HYPE', 'invalidated', '2026-11-11T00:00:00.000Z'), item('HYPE', 'open', '2026-11-11T13:00:00.000Z')], T_NOW)
     expect(marks.get('HYPE')?.status).toBe('open')
+  })
+  test('the queue asks per status, so a full page of other theses never hides an open one', async () => {
+    const asked: Array<string | undefined> = []
+    // The ledger as one mixed list: 200 newer closed theses, then the open HYPE and an invalidated ETH.
+    const all = [...Array.from({ length: 200 }, (_, i) => item(`C${i}`, 'closed', '2026-11-11T13:30:00.000Z')), item('HYPE', 'open', '2026-11-01T00:00:00.000Z'), item('ETH', 'invalidated', '2026-11-10T00:00:00.000Z')]
+    const list = async (o: { status?: 'open' | 'invalidated' | 'closed'; limit?: number } = {}) => {
+      asked.push(o.status)
+      return { items: all.filter((x) => !o.status || x.thesis.status === o.status).slice(0, o.limit ?? THESIS_LIST_LIMIT) }
+    }
+    const marks = thesisMarks((await markableTheses(list)).items, T_NOW)
+    expect(asked.sort()).toEqual(['invalidated', 'open'])
+    expect([...marks.keys()].sort()).toEqual(['ETH', 'HYPE'])
+    expect([...thesisMarks((await list()).items, T_NOW).keys()]).toEqual([]) // what one unfiltered page saw
   })
 })

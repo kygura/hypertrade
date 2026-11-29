@@ -109,4 +109,15 @@ describe("bridgeExtremeVerdict", () => {
     expect(row).toMatchObject({ kind: "record", polarity: "neutral", claimId: null, source: { table: "extreme_events", id }, dedupeKey: `record:extreme_events:${id}` });
     expect(row!.note).toBe("take long kill 90 on oi_flush long: Liquidations after the unlock.");
   });
+
+  test("a coin spelled as the tape spells it finds a thesis opened under another spelling", async () => {
+    const { store, deps, open } = harness();
+    const eth = (await open("eth")).thesis;
+    const tsla = (await open("XYZ:tsla")).thesis;
+    expect(await bridgeExtremeVerdict(deps, rec("ETH"))).toBe(true);
+    expect(await bridgeAgentRecord(deps, record({ id: "r9", coin: "ETH" }))).toBe(true);
+    expect(await bridgeExtremeVerdict(deps, rec("xyz:TSLA"))).toBe(true);
+    expect(await store.listEvidence(eth.id)).toHaveLength(2);
+    expect(await store.listEvidence(tsla.id)).toHaveLength(1);
+  });
 });

@@ -16,7 +16,7 @@ export const THESIS_POLL_MS = 60_000
 export const THESIS_LIST_LIMIT = 200
 
 export const thesis = {
-  /** `status` omitted: every status (the queue marks open and recently invalidated ones from the one call). */
+  /** `status` omitted: every status. Newest first, capped at `limit`. */
   list: async (opts: { status?: 'open' | 'invalidated' | 'closed'; limit?: number } = {}): Promise<ThesisListResponse> => {
     const q = new URLSearchParams()
     if (opts.status) q.set('status', opts.status)
@@ -32,4 +32,13 @@ export const thesis = {
       throw e
     }
   },
+}
+
+/**
+ * What the queue marks (thesisMarks): open theses, then invalidated ones, from one call per status so a page full of
+ * closed or invalidated theses can never push an open one out. Open first: thesisMarks lets the open one win.
+ */
+export async function markableTheses(list: typeof thesis.list = thesis.list): Promise<ThesisListResponse> {
+  const [open, invalidated] = await Promise.all([list({ status: 'open' }), list({ status: 'invalidated' })])
+  return { items: [...open.items, ...invalidated.items] }
 }

@@ -13,7 +13,7 @@ import {
   type ThesisSubject,
 } from "../../shared/thesisLedger.js";
 import { evaluateCheck, invalidationStatus, loadCheckData, type CheckDataDeps } from "../intel/thesis.js";
-import type { ThesisStore } from "./store.js";
+import { ThesisConflictError, type ThesisStore } from "./store.js";
 
 // Thesis ledger rules. revise() is how a thesis is born and changed; recheck() evaluates every live claim against
 // the tape with the Intel thesis checker (evaluateCheck) and writes what flipped; closeThesis() retires it. No LLM
@@ -28,12 +28,22 @@ export interface LedgerDeps {
 /** What recheck needs to read the tape: loadCheckData's deps minus the clock (an Intel ThesisDeps satisfies it). */
 export type RecheckEvalDeps = Omit<CheckDataDeps, "now">;
 
-export type LedgerErrorCode = "retire_not_live" | "bad_claim_ref" | "no_invalidation" | "not_found" | "not_open";
-/** A request the ledger refuses; nothing was written. */
+export type LedgerErrorCode = "retire_not_live" | "bad_claim_ref" | "no_invalidation" | "not_found" | "not_open" | "conflict";
+/** A request the ledger refuses; nothing was written. `conflict`: another write got there first; re-read and retry. */
 export class LedgerError extends Error {
   override readonly name = "LedgerError";
   constructor(readonly code: LedgerErrorCode, message: string) {
     super(message);
+  }
+}
+
+/** A store write that lost a race (either twin's ThesisConflictError) becomes LedgerError conflict. */
+async function orConflict<T>(p: Promise<T>): Promise<T> {
+  try {
+    return await p;
+  } catch (e) {
+    if (e instanceof ThesisConflictError) throw new LedgerError("conflict", `${e.message}; the thesis changed since it was read: re-read it and retry`);
+    throw e;
   }
 }
 
@@ -63,7 +73,8 @@ export interface ReviseResult {
 /**
  * Opens the subject's thesis at rev 1, or appends rev n + 1 to its open one. Throws a ZodError for a malformed
  * input and a LedgerError (nothing written) when a retired claim is not live on the thesis, an evidence claimRef
- * does not resolve, or the revision would leave no live invalidation claim.
+ * does not resolve, the revision would leave no live invalidation claim, or (conflict) another write changed the
+ * subject's thesis between this call's read and its write.
  */
 export async function revise(store: ThesisStore, subject: ThesisSubject, input: RevisionInputRaw, deps: LedgerDeps): Promise<ReviseResult> {
   const sub = ThesisSubjectSchema.parse(subject);
@@ -92,7 +103,7 @@ export async function revise(store: ThesisStore, subject: ThesisSubject, input: 
 
   const revision: ThesisRevision = { thesisId, rev, at, author: inp.author, runId: inp.runId, stance: inp.stance, summary: inp.summary, reason: inp.reason };
   const write = { revision, addClaims: addedClaims, retireClaimIds: [...retire], evidence };
-  const thesis = open ? await store.appendRevision(write) : await store.create({ id: thesisId, subject: sub }, write);
+  const thesis = await orConflict(open ? store.appendRevision(write) : store.create({ id: thesisId, subject: sub }, write));
   return { thesis, revision, created: !open, addedClaims };
 }
 
@@ -154,7 +165,9 @@ export async function recheck(store: ThesisStore, thesisId: string, evalDeps: Re
           id: id(), thesisId, claimId: c.id, kind: "tape", polarity: to === "supported" || to === "clear" ? "confirms" : "contradicts",
           at: checkedAt, runId: null, note: clip(`${c.status} → ${to}`, THESIS_LIMITS.note), source: r.evidence, dedupeKey: tapeDedupeKey(c.id, to, r.evidence.ts),
         };
-        // Evidence before the status: a crash between the two repeats the flip next pass and the key absorbs it.
+        // Evidence before the status: a crash between the two repeats the flip next pass, and the dedupe key keeps
+        // the tape row single (evidenceId is then null). Alerting does not read flips: it reads the claim's durable
+        // alert mark (ThesisStore.pendingAlerts), so the repeated flip is still alerted exactly once.
         if (await store.appendEvidence(row)) evidenceId = row.id;
       }
       flips.push({ claimId: c.id, kind: c.kind, text: c.text, from: c.status, to, value, ts, evidenceId });
@@ -176,17 +189,19 @@ export async function recheck(store: ThesisStore, thesisId: string, evalDeps: Re
   return { thesis: invalidated, checkedAt, flips, invalidated: true, invalidatedBy: triggered.map((t) => t.claim.id) };
 }
 
-/** Closes an open thesis with a final revision that records why. Throws LedgerError not_found / not_open. */
+/** Closes an open thesis with a final revision that records why. Throws LedgerError not_found / not_open / conflict. */
 export async function closeThesis(store: ThesisStore, thesisId: string, reason: string, deps: LedgerDeps & { author?: ThesisAuthor }): Promise<LedgerThesis> {
   const thesis = await store.getById(thesisId);
   if (!thesis) throw new LedgerError("not_found", `thesis ${thesisId} does not exist`);
   if (thesis.status !== "open") throw new LedgerError("not_open", `thesis ${thesisId} is ${thesis.status}`);
   const [head] = await store.listRevisions(thesisId, { limit: 1 });
-  return store.appendRevision({
-    revision: { thesisId, rev: thesis.headRev + 1, at: deps.now().toISOString(), author: deps.author ?? "operator", runId: null, stance: thesis.stance, summary: head!.summary, reason },
-    addClaims: [],
-    retireClaimIds: [],
-    evidence: [],
-    status: "closed",
-  });
+  return orConflict(
+    store.appendRevision({
+      revision: { thesisId, rev: thesis.headRev + 1, at: deps.now().toISOString(), author: deps.author ?? "operator", runId: null, stance: thesis.stance, summary: head!.summary, reason },
+      addClaims: [],
+      retireClaimIds: [],
+      evidence: [],
+      status: "closed",
+    }),
+  );
 }
