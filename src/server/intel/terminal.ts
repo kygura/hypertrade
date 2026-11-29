@@ -343,7 +343,7 @@ export interface IntelBriefRun {
 /**
  * Cron brief (POST /api/cron/intel/brief): builds the cron-surface brief and,
  * when anything cleared, pushes "N things changed that touch your positions"
- * with the top lines and a /terminal?review=1 link. Never marks reviewed. Never throws.
+ * with the top lines and a /queue link. Never marks reviewed. Never throws.
  */
 export async function runIntelBrief(
   deps: TerminalDeps & { notifier: Notifier; appUrl?: string },

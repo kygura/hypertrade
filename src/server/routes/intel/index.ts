@@ -9,7 +9,6 @@ import { deskFillLoader, hlFillLoader, journalStopFor, snapshotEntryState, type 
 import type { TelegramIntel } from "../../desk/telegram.js";
 import { deepLink, routeEntities, type MapperDeps } from "../../intel/mapper.js";
 import type { IntelIngestDeps } from "../../intel/runIngest.js";
-import type { ReadClient } from "../../intel/screener.js";
 import { focusAssets } from "../../intel/snapshot.js";
 import { recheckAll, type ThesisDeps } from "../../intel/thesis.js";
 import { buildBrief, defaultTerminalDeps } from "../../intel/terminal.js";
@@ -21,7 +20,6 @@ import { createGraphRoutes } from "./graph.js";
 import { createJournalRoutes } from "./journal.js";
 import { createNarrativeRoutes } from "./narratives.js";
 import { createOrderRoutes } from "./order.js";
-import { createQueryRoutes } from "./query.js";
 import { createResearchRoutes } from "./research.js";
 import { createTerminalRoutes, type TerminalRouteDeps } from "./terminal.js";
 import { createThesesRoutes } from "./theses.js";
@@ -41,8 +39,6 @@ export interface IntelDeps extends TerminalRouteDeps {
   thesis: ThesisDeps;
   copilot: () => CopilotDeps;
   docwatch: DocwatchDeps;
-  /** Screener read client; defaults to DATABASE_URL_READONLY or the main sql(). */
-  queryClient?: () => ReadClient;
 }
 
 /** Held ∪ watched assets, deduped. */
@@ -62,7 +58,6 @@ export function createIntelRoutes(deps: IntelDeps) {
     .route("/", createNarrativeRoutes(deps))
     .route("/", createJournalRoutes(deps.journal))
     .route("/", createThesesRoutes(deps.thesis))
-    .route("/", createQueryRoutes({ llm: deps.llm, client: deps.queryClient }))
     .route("/", createOrderRoutes(deps.copilot))
     .route("/", createWatchRoutes(deps.docwatch));
 }

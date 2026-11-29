@@ -29,22 +29,30 @@ by URL.
   comparison with a triage item).
 - [ ] `src/ui/pages/moves/Moves.tsx` still polls `/api/moves/triage` every 60 s, now only for `agentBlockedReason`
   (the unrendered `TriagePanel` was deleted); drop the poll or fetch the reason another way.
-- [ ] Telegram review links (`intel/mapper.ts`, `intel/terminal.ts`) still open `/terminal?review=1`, a hidden screen;
-  retarget them before `/terminal` is deleted.
+- [x] Telegram review links (`intel/mapper.ts`, `intel/terminal.ts`, `desk/telegram.ts`) open `/queue` (2026-11-29).
 
-- [ ] 2026-11-18: delete the screens hidden from nav, with their server code, if none was missed for a week:
-  - TRADE: FEED (`/feed`), CHANGES (`/terminal`, `/asset/:coin`), WATCH (`/watch`), THESES (`/theses`),
-    QUERY (`/query`).
-  - MOVES: MARKETS (`/markets`), STATE (`/state`), SECTORS (`/sectors`), CYCLES (`/cycles`).
-  - ENGINE: strategies, decisions, governor (`/strategies`, `/decisions`, `/governor`); no entry point.
-  - Lab SEARCH, RUNS and PULSE (`/lab/search`, `/lab/runs`, `/lab/pulse`) are folded behind RULES: off the
-    tab row, SEARCH and RUNS linked from the RULES page; `/lab/pulse` is unlinked.
+- [x] 2026-11-29 (planned for 11-18): the screens hidden from nav are deleted; each path redirects (`RETIRED_ROUTES`,
+  `src/ui/App.tsx`):
+  - ~~TRADE: FEED (`/feed`), CHANGES (`/terminal`, `/asset/:coin`), WATCH, THESES, QUERY.~~ `/feed` goes to the coin page
+    when it names a coin, else `/queue`; `/asset/:coin` to `/coin/:coin`; the rest to `/queue`. The coin page gained
+    the asset page's EVENTS and EXPOSURE blocks; the asset timeline (price, OI, funding, depth, liquidations on one axis)
+    was dropped (the chart, funding and PRICED IN blocks read the same series).
+  - ~~MOVES: MARKETS, STATE, SECTORS, CYCLES~~ redirect to `/moves` (`/cycles/:coin` to `/coin/:coin`).
+  - ~~ENGINE: strategies, decisions, governor~~ redirect to `/desk`. The `/api/engine/*` proxy stays: the analyst's
+    `get_engine_strategies` tool reads it.
+  - ~~Lab PULSE~~ redirects to `/lab/catalogue`. SEARCH and RUNS stay, linked from the RULES page.
   - Kept, explicitly: BRANCHES and the portfolio simulation (`/analyst` SIMULATE, the top bar's ASK drawer).
-  - Before deleting: the coin page links to `/feed?id=` (approve) and queue opportunity parts drill to `/feed?id=`;
-    the queue's moves parts drill to `/moves?coin=`; Telegram links still target `/terminal?review=1`.
+  - Server: the screener (`/api/intel/query/*`, `intel/screener.ts`) is deleted. Kept, because something still uses
+    them: `/api/intel/theses` (legacy `intel/thesis.ts`, owned by the thesis ledger work), `/api/intel/watches` (the
+    watch cron), `/api/intel/brief` and reviews (the brief cron, Telegram `/digest`), `/api/intel/asset/:coin` (the coin
+    page), `/api/engine/*`.
+  - Follow-ups: the queue's opportunity parts still carry `/feed?id=…` hrefs (`src/server/queue/merge.ts`); the redirect
+    drops the id, so repoint them at the coin page. A UI open no longer logs a review, so the brief baseline is the
+    last Telegram digest or the 6 h fallback. `src/ui/lib/intel.ts` keeps client methods for theses, watches and brief
+    that no screen calls (the route contract test uses them).
 
 UI consolidation, per `docs/CONSOLIDATION.md` (one cell per operator job, one home per
-object; 6 shell cells today against a ceiling of 9, target 5):
+object; 3 shell cells today against a ceiling of 9, target 5):
 
 - [x] PR 1: visible bugs, one kill switch, docs made true (sticky offsets per theme,
   coin cross-links, `useDeskKill` and `KillSwitchDialog`, same APPROVE dialog on Desk

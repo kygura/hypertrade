@@ -47,7 +47,6 @@ import { catalogueIdIn, parseExitParams, parseRuleParam, studyHref } from '../li
 const BACK: Record<string, { label: string; to: string }> = {
   results: { label: '← RESULTS', to: '/lab/search' },
   catalogue: { label: '← CATALOGUE', to: '/lab/catalogue' },
-  pulse: { label: '← RULES', to: '/lab/catalogue' },
 }
 
 const GUIDE = 'px-3 py-2 border-b border-border-subtle'

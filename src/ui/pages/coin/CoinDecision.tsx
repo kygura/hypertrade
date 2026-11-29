@@ -21,6 +21,7 @@ import {
   COIN_TERMS, coinActions, detailOutcome, hip3Reason, isHip3, NOT_QUEUED_NOTE, opportunityId, parseChart, queueHeadline, queuePartsLine, rejectedDetail, type ChartView, type DetailOutcome,
 } from './logic'
 import { SetupApprove } from './Approve'
+import { CoinIntel } from './CoinIntel'
 import { ThesisPanel, type ThesisFeed } from './ThesisPanel'
 
 // COIN — the decide page (PLAN2 §2.3/§2.4), route `/coin/:coin` and the QUEUE's right pane (layout='pane').
@@ -98,6 +99,7 @@ export function CoinDecision({ coin, item, blocked = null, layout = 'page' }: Co
       onInvestigate={(c) => void inv.investigate(c)}
       onAsk={() => globalThis.dispatchEvent(new Event('ht:ask'))}
       setup={(oppId) => <SetupApprove key={oppId} oppId={oppId} onDecided={() => detail.refetch()} />}
+      intel={layout === 'page' && !hip3 ? <CoinIntel coin={coin} now={now} /> : undefined}
     />
   )
 }
@@ -130,6 +132,8 @@ export interface CoinDecisionViewProps {
   onAsk: () => void
   /** The SETUP block for a ready opportunity (the container passes the live one; tests pass a stub or nothing). */
   setup?: (oppId: string) => ReactNode
+  /** The coin's events and exposure blocks, after every other panel (the container passes the live ones on the page). */
+  intel?: ReactNode
 }
 
 /** Presentational: header, IN QUEUE, actions, then the decision blocks (two columns on the page from lg). */
@@ -197,6 +201,7 @@ export function CoinDecisionView(p: CoinDecisionViewProps) {
           </div>
         )}
       </div>
+      {p.intel}
     </>
   )
   return page ? (

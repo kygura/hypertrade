@@ -3,10 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import type { AssetEvent, DiffItem, FlowFlag, ResearchResult } from "../../../shared/intel";
 import type { IntelState, ResearchListResponse } from "../../lib/intel";
-import { ConfluenceBadge } from "./ConfluenceBadge";
-import { ChipResearchAction, DetectorChips } from "./DetectorChips";
-import { DiffTable } from "./DiffTable";
-import { EventList, researchHref } from "./EventList";
+import { EventList } from "./EventList";
 import {
   afterAsk,
   askDisabledReason,
@@ -29,7 +26,6 @@ import {
   type ResearchGateEvent,
 } from "./research";
 import { ResearchCard } from "./ResearchCard";
-import { ResearchPanel } from "./ResearchPanel";
 
 // DESIGN-terminal §16: pure helpers plus render-checks (react-dom/server, no
 // jsdom) of the RESEARCH panel states, the card's OBS/HYP split, the chip
@@ -203,102 +199,17 @@ describe("ResearchCard", () => {
   });
 });
 
-describe("ResearchPanel states", () => {
-  const state = (p: Partial<IntelState<ResearchListResponse>>): IntelState<ResearchListResponse> => ({ data: null, loading: false, error: null, offline: null, fetchedAt: null, refetch: () => {}, setData: () => {}, ...p });
-  const idle = { busy: false, error: null, status: null, offline: false };
-  const render = (s: IntelState<ResearchListResponse>, p: Partial<Parameters<typeof ResearchPanel>[0]> = {}) =>
-    wrap(<ResearchPanel state={s} ask={idle} items={s.data?.items ?? []} pending={null} heldWatched={new Set(["HYPE"])} highlightId={null} disabledReason={null} onAsk={() => true} {...p} />);
-
-  test("loading, empty (no DB → memory store, same empty), error, offline; ask box always rendered", () => {
-    expect(render(state({ loading: true }))).toContain("pulse-label");
-    const empty = render(state({ data: { items: [], usedToday: 0, limit: 10 } }));
-    expect(empty).toContain("no research yet — ask a question above, or press RESEARCH on a detector chip");
-    expect(empty).toContain("QUESTION");
-    expect(empty).toContain("0 / 10 TODAY");
-    expect(render(state({ error: "boom" }))).toContain("boom");
-    expect(render(state({ offline: "api unreachable" }))).toContain("API UNREACHABLE");
-    expect(render(state({ offline: "api unreachable" }))).toContain("QUESTION");
-  });
-
-  test("a loaded list stays under a poll error; usage amber at the limit", () => {
-    const html = render(state({ data: { items: [result()], usedToday: 10, limit: 10 }, error: "poll failed" }));
-    expect(html).toContain("poll failed");
-    expect(html).toContain('aria-label="Research: HYPE, found"');
-    expect(html).toMatch(/text-amber[^>]*>10 \/ 10 TODAY/);
-  });
-
-  test("usage line omitted without usedToday/limit", () => {
-    expect(render(state({ data: { items: [] } }))).not.toContain("TODAY");
-  });
-
-  test("in flight: RESEARCHING… pulse and a running placeholder card on top", () => {
-    const html = render(state({ data: { items: [result()] } }), { ask: { ...idle, busy: true }, pending: { question: "Why SOL?", asset: "SOL" }, disabledReason: IN_FLIGHT });
-    expect(html).toContain("RESEARCHING…");
-    expect(html.indexOf('data-status="running"')).toBeLessThan(html.indexOf('data-status="found"'));
-    expect(html).toContain("Why SOL?");
-  });
-
-  test("the placeholder yields to the poll's own running row (one RUNNING card)", () => {
-    const html = render(state({ data: { items: [result({ status: "running", question: "Why SOL?" })] } }), { ask: { ...idle, busy: true }, pending: { question: "Why SOL?", asset: "SOL" }, disabledReason: IN_FLIGHT });
-    expect(html.match(/data-status="running"/g) ?? []).toHaveLength(1);
-  });
-
-  test("409 and 429 are distinct named states with the verbatim string; RETRY only offline / 5xx", () => {
-    const busy = render(state({ data: { items: [] } }), { ask: { busy: false, error: "a research run is already in flight", status: 409, offline: false }, disabledReason: IN_FLIGHT });
-    expect(busy).toContain("a research run is already in flight");
-    expect(busy).not.toContain("RETRY");
-    const limit = render(state({ data: { items: [], usedToday: 10, limit: 10 } }), { ask: { busy: false, error: "daily research limit reached (10)", status: 429, offline: false }, disabledReason: "daily research limit reached (10 / 10) — resets 00:00 UTC" });
-    expect(limit).toContain("daily research limit reached (10)");
-    expect(limit).toMatch(/<button[^>]*disabled=""[^>]*title="daily research limit reached/);
-    const err = render(state({ data: { items: [] } }), { ask: { busy: false, error: "upstream 502", status: 502, offline: false } });
-    expect(err).toContain("RETRY");
-  });
-
-  test("highlighted card", () => {
-    expect(render(state({ data: { items: [result()] } }), { highlightId: "r1" })).toContain("var(--color-red-accent)");
-  });
-});
-
-describe("DetectorChips research action", () => {
-  const chips = (f: FlowFlag) => wrap(<DetectorChips flags={[f]} materiality={new Map()} onResearch={() => {}} onSeeResearch={() => {}} />);
-  const action = (f: FlowFlag, reason: string | null = null) => renderToStaticMarkup(<ChipResearchAction flag={f} onResearch={() => {}} onSeeResearch={() => {}} askDisabledReason={reason} />);
-
-  test("researchId null → RESEARCH (disabled with the box's reason); set → SEE RESEARCH →", () => {
-    expect(action(flag())).toContain(">RESEARCH<");
-    expect(action(flag())).not.toContain('disabled=""');
-    expect(action(flag(), IN_FLIGHT)).toMatch(/disabled=""[^>]*title="a research run is in flight/);
-    expect(action(flag({ researchId: "r1" }))).toContain("SEE RESEARCH →");
-    expect(action(flag({ researchId: "r1" }))).not.toContain(">RESEARCH<");
-  });
-
-  test("·R suffix only when research exists; no action wired → nothing", () => {
-    expect(chips(flag({ researchId: "r1" }))).toContain("·R");
-    expect(chips(flag())).not.toContain("·R");
-    expect(renderToStaticMarkup(<ChipResearchAction flag={flag()} />)).toBe("");
-  });
-});
-
 describe("EventList research row", () => {
   const ev = (p: Partial<AssetEvent>): AssetEvent => ({ ts, kind: "research", title: "What explains crowded long on HYPE over 24h?", tag: "hypothesis", ...p });
-  test("with payload: a disclosure with the status word; without: SEE ON TERMINAL", () => {
+  test("with payload: a disclosure with the status word; without: a plain row", () => {
     const withPayload = wrap(<EventList events={[ev({ research: result() })]} upcoming={[]} hot={null} onHover={() => {}} now={Date.parse(ts)} />);
     expect(withPayload).toContain('aria-expanded="false"');
     expect(withPayload).toContain(">FOUND<");
     expect(withPayload).toContain("RESEARCH");
     const bare = wrap(<EventList events={[ev({})]} upcoming={[]} hot={null} onHover={() => {}} now={Date.parse(ts)} />);
-    expect(bare).toContain("SEE ON TERMINAL →");
+    expect(bare).toContain("RESEARCH");
+    expect(bare).not.toContain("SEE ON");
     expect(bare).not.toContain("aria-expanded");
-    expect(researchHref({ research: result({ id: "r7" }) })).toBe("/terminal#research-r7?asset=HYPE");
-    expect(researchHref({})).toBe("/terminal#terminal-research");
   });
 });
 
-describe("confluence", () => {
-  test("DiffTable MAT gets ×1.25 only when confluence > 1", () => {
-    const item: DiffItem = { asset: "HYPE", metric: "oi_usd", held: true, from: 1e9, to: 1.2e9, delta: 18.4, deltaUnit: "pct", z: 3.1, exposureWeight: 0.5, stopProximity: 1, materiality: 0.71, ts, baselineTs: ts, confluence: 1.25 };
-    expect(wrap(<DiffTable items={[item]} />)).toContain("×1.25");
-    expect(wrap(<DiffTable items={[{ ...item, confluence: 1 }]} />)).not.toContain("×");
-    expect(wrap(<DiffTable items={[{ ...item, confluence: undefined }]} />)).not.toContain("×");
-    expect(renderToStaticMarkup(<ConfluenceBadge factor={1.5} asset="SOL" />)).toContain("3 or more");
-  });
-});

@@ -1,8 +1,6 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router'
 import type { AssetEvent, Catalyst, FlowFlag } from '../../../shared/intel'
 import { Badge } from '../Badge'
-import { Button } from '../Button'
 import { fmtTs } from '../strategy/format'
 import { NoNarrationRow } from './AlertItem'
 import { eventKey } from './AssetTimeline'
@@ -10,7 +8,6 @@ import { ClaimLine } from './ClaimLine'
 import { flagWord, numbersLine } from './flow'
 import { fmtCountdown, fmtMdHm } from './format'
 import { STATUS_TONE, STATUS_WORD } from './research'
-import { RESEARCH_ANCHOR } from './ResearchPanel'
 import { ResearchCard } from './ResearchCard'
 import { SourceLink } from './SourceLink'
 
@@ -21,7 +18,7 @@ import { SourceLink } from './SourceLink'
 // countdown. Hover/focus a row → its marker turns text-primary.
 // Research (§16.4): status Badge + RESEARCH + the question; with a payload the
 // row is a disclosure (one open at a time, Esc collapses) opening the compact
-// ResearchCard; without one it links back to the panel on `/`.
+// ResearchCard; without one it is a plain row.
 
 /** A flow event's words: code names (`crowded_long`, `funding>0.0000625`) go through the §15.3 copy; anything else prints verbatim. */
 export function flowEventText(e: Pick<AssetEvent, 'title' | 'numbers'>): string {
@@ -34,13 +31,6 @@ export function flowEventText(e: Pick<AssetEvent, 'title' | 'numbers'>): string 
   }
   const nums = e.numbers ? numbersLine(f) : ''
   return [flagWord(f).toLowerCase(), nums].filter(Boolean).join(' · ')
-}
-
-/** SEE ON TERMINAL target: `/terminal#research-<id>?asset=<coin>` when the id is known, else the panel anchor. */
-export function researchHref(e: Pick<AssetEvent, 'research'>): string {
-  const r = e.research
-  if (!r) return `/terminal#${RESEARCH_ANCHOR}`
-  return `/terminal#research-${r.id}${r.asset ? `?asset=${encodeURIComponent(r.asset)}` : ''}`
 }
 
 export function EventList({
@@ -58,7 +48,6 @@ export function EventList({
   onHover: (key: string | null) => void
   now: number
 }) {
-  const navigate = useNavigate()
   const [open, setOpen] = useState<string | null>(null)
   return (
     <ul className="flex flex-col" onKeyDown={(e) => e.key === 'Escape' && setOpen(null)}>
@@ -109,9 +98,6 @@ export function EventList({
                       <>
                         <span className="label">RESEARCH</span>
                         <span className="text-text-primary break-words">{e.title}</span>
-                        <Button tier="ghost" onClick={() => navigate(researchHref(e))}>
-                          SEE ON TERMINAL →
-                        </Button>
                       </>
                     )}
                   </span>
