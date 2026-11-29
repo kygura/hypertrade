@@ -97,6 +97,49 @@ same functions as the routes, with author `agent`.
 - `thesis_revise` `{kind, key, ...RevisionInput}`: as the revise route. Ledger refusals come back as a
   tool error that starts with the code.
 
+## Recheck job
+
+`POST /api/cron/thesis-recheck` (`src/server/routes/cronThesis.ts`, job in `src/server/thesis/recheckJob.ts`),
+cron token. Code only, no LLM. It lists every `open` thesis and runs `recheck()` on each from its saved
+checks, so claim statuses, `tape` evidence rows (one per flip) and a `system` revision with the `invalidated`
+status are written by the ledger as described under Lifecycle. One thesis failing does not stop the others.
+
+- **When**: every 15 minutes at :13, :28, :43 and :58 UTC. In production Supabase pg_cron fires it
+  (`db/cron/schedule.sql`, job `hypertrade-thesis-recheck`). On the always-on server with `CRON_IN_PROCESS=1`
+  the in-process loop (`src/server/platform/cronLoop.ts`) calls the same route at the same minutes, one job
+  at a time; turn the Supabase schedule off then.
+- **Lease**: with a database the run holds a lease (`sync_state` `_thesis`/`recheck`); a call that finds it held
+  answers 200 `{skipped}`. Without a database the in-memory ledger is rechecked unleased. A hard stop at 120 s.
+- **Result**: `{checked, flips, invalidated, alerts, errors}`. The route answers 500 when any thesis failed
+  or the hard stop was hit.
+- **Alert**: one informational push per thesis whose claims broke this pass: a claim flipped to `contradicted`
+  or an invalidation flipped to `triggered`, counting only flips that wrote their `tape` row (`flipAlert`). The
+  title names the subject and whether the thesis was invalidated; each line is a fact: claim text, observed
+  value, source and time, never a verdict. Claim text that reads as advice is replaced by a neutral phrase.
+  No notifier configured: no push.
+- **Repeat pass**: the `tape` row is written only on a flip and deduped, so a second pass over the same reading
+  has no new flip and sends nothing. A thesis that is already `invalidated` is not open and is not rechecked.
+
+## Bridges
+
+`src/server/thesis/bridge.ts`. Other autonomous outputs attach to a coin's thesis as `record` evidence. Both
+hooks do nothing when the coin has no `open` asset thesis: they never create a thesis, and an `invalidated` or
+`closed` one is not attached to. They are code only, deduped by the evidence key, and catch and log their
+errors, so a ledger failure never breaks the moves loop or the verdict route.
+
+- **Agent records** (`agent_records`): a record created with a claim adds a `neutral` row; a record closed
+  as `graded` or `falsified` adds one whose note carries the outcome. Records in other states write nothing.
+- **Extremes verdicts** (`extreme_events`): a stored verdict adds one `neutral` row (a take, not a tape fact).
+- **Polarity** of a closed agent record: it "held" when graded a hit (a falsified record did not hold). The row
+  is `confirms` when the record's direction equals the thesis stance and it held, or differs and it did not
+  hold; otherwise `contradicts`. A `neutral` stance, no direction or no grade gives `neutral`.
+
+## Not built yet
+
+- Thesis items as a queue source (the queue only marks rows of coins that have a thesis).
+- Check kinds that are windowed, relative to BTC, on a funding z-score or on liquidations.
+- A server-side "URL actually seen" stamp for web evidence: `observed` is always false today.
+
 ## Research routine prompt
 
 The stored prompt an external agent (a Claude routine, like the one in `docs/EXTREMES-ROUTINE.md`) runs

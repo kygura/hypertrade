@@ -88,12 +88,17 @@ function ClaimTable({ title, claims, now }: { title: string; claims: LedgerClaim
   const wrong = title === 'WRONG IF'
   return (
     <div className="table-scroll border-b border-border-subtle" data-claims={wrong ? 'wrongif' : 'claims'}>
-      <table className="dt w-full text-xs tabular border-collapse">
+      <table className="dt w-full table-fixed text-xs tabular border-collapse">
+        <colgroup>
+          <col className="w-[38%] sm:w-[50%]" />
+          <col className="w-[34%] sm:w-[22%]" />
+          <col />
+        </colgroup>
         <thead>
           <tr className="border-b border-border">
             <th className="px-3 py-1 label text-left">{title}</th>
             <th className="px-2 py-1 label text-left">STATUS</th>
-            <th className="px-2 py-1 label text-left">LAST OBSERVED</th>
+            <th className="px-2 py-1 label text-left">OBSERVED</th>
           </tr>
         </thead>
         <tbody>
