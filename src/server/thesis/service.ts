@@ -2,6 +2,10 @@ import { z } from "zod";
 import {
   LedgerThesisStatusSchema,
   RevisionInputSchema,
+  THESIS_LIMITS,
+  type RevisionInput,
+  type ThesisDraft,
+  type ThesisDraftRequest,
   ThesisSubjectSchema,
   type LedgerClaim,
   type LedgerThesis,
@@ -10,8 +14,10 @@ import {
   type ThesisRevision,
   type ThesisSubject,
 } from "../../shared/thesisLedger.js";
+import type { ExtractResult } from "../intel/thesis.js";
 import { revise, type LedgerDeps, type ReviseResult } from "./ledger.js";
 import type { ThesisStore } from "./store.js";
+import { checkUrls, type UrlSeen } from "./urlCheck.js";
 
 // What the HTTP routes (routes/thesis.ts) and the MCP tools (mcp/thesis.ts) share, so both parse, stamp and read the same way.
 
@@ -34,20 +40,84 @@ export const parseSubject = (kind: unknown, key: unknown): ThesisSubject => Thes
 
 /**
  * Parses a submitted revision. The caller never decides who wrote it (`author` is stamped from the credential) or whether
- * a web source was actually seen (`observed` is forced false: nothing here sees the URL).
+ * a web source was actually seen (`observed`, `httpStatus` and `checkedAt` are reset here; reviseThesis stamps them
+ * from the server's own fetch).
  */
 export function parseRevisionBody(raw: unknown, author: Exclude<ThesisAuthor, "system">) {
   const o: Record<string, unknown> = raw && typeof raw === "object" && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>) } : {};
   if (Array.isArray(o.evidence)) {
     o.evidence = o.evidence.map((e) => {
       const src = e && typeof e === "object" ? (e as { source?: unknown }).source : null;
-      return src && typeof src === "object" ? { ...(e as object), source: { ...(src as object), observed: false } } : e;
+      if (!src || typeof src !== "object") return e;
+      const { httpStatus: _s, checkedAt: _c, ...rest } = src as Record<string, unknown>;
+      return { ...(e as object), source: { ...rest, observed: false } };
     });
   }
   return RevisionInputSchema.safeParse({ ...o, author });
 }
 
-export const reviseThesis = (store: ThesisStore, subject: ThesisSubject, input: z.infer<typeof RevisionInputSchema>, deps: LedgerDeps): Promise<ReviseResult> => revise(store, subject, input, deps);
+/** Fetches web evidence URLs server-side (urlCheck.ts); a URL missing from the map was not checked. */
+export type UrlChecker = (urls: string[]) => Promise<Map<string, UrlSeen>>;
+export const defaultUrlChecker =
+  (now: () => Date): UrlChecker =>
+  (urls) =>
+    checkUrls(urls, { now });
+
+/** Stamps each web source from the checker: observed only on the server's own 2xx page, plus the status and time. */
+export async function stampSources(input: RevisionInput, check: UrlChecker): Promise<RevisionInput> {
+  if (!input.evidence.length) return input;
+  const seen = await check(input.evidence.map((e) => e.source.url));
+  return {
+    ...input,
+    evidence: input.evidence.map((e) => {
+      const s = seen.get(e.source.url);
+      return s ? { ...e, source: { ...e.source, observed: s.observed, httpStatus: s.status, checkedAt: s.at } } : { ...e, source: { ...e.source, observed: false } };
+    }),
+  };
+}
+
+/** The ledger's revise behind the URL stamp. Without `checkUrls` every web source stays unobserved. */
+export async function reviseThesis(store: ThesisStore, subject: ThesisSubject, input: RevisionInput, deps: LedgerDeps & { checkUrls?: UrlChecker }): Promise<ReviseResult> {
+  const stamped = deps.checkUrls ? await stampSources(input, deps.checkUrls) : input;
+  return revise(store, subject, stamped, deps);
+}
+
+/** Runs the Intel thesis extraction (intel/thesis.ts extractThesis: fail-closed, capped) on the operator's text. */
+export type ThesisExtractor = (text: string) => Promise<ExtractResult>;
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/**
+ * Pure: an extraction as a RevisionInput preview. The operator's text replaces the view, so every live claim of the
+ * open thesis is retired; invalidations go first (an invalidation without a catalog check gets `unknown`), claims and
+ * assumptions fill the rest up to the addClaims cap, and what does not fit is counted in `left`.
+ */
+export function draftFromExtraction(ex: Extract<ExtractResult, { ok: true }>["extraction"], req: ThesisDraftRequest, liveClaimIds: string[]): ThesisDraft {
+  const inval = ex.invalidation.map((i) => ({ kind: "invalidation" as const, text: i.text, check: i.check ?? { kind: "unknown" as const, reason: "no catalog check expresses it" } }));
+  const claims = ex.claims.map((c) => ({ kind: "claim" as const, text: c.kind === "assumption" ? clip(`assumes: ${c.text}`, THESIS_LIMITS.claimText) : c.text, check: c.check }));
+  const all = [...inval, ...claims];
+  const addClaims = all.slice(0, THESIS_LIMITS.addClaims);
+  const open = liveClaimIds.length > 0;
+  return {
+    input: {
+      stance: req.stance,
+      summary: req.text,
+      reason: open ? "operator revised the view from the coin page" : "operator opened the thesis from the coin page",
+      addClaims,
+      retireClaimIds: liveClaimIds.slice(0, THESIS_LIMITS.retireClaims),
+    },
+    left: all.length - addClaims.length,
+    hasInvalidation: addClaims.some((c) => c.kind === "invalidation"),
+  };
+}
+
+/** POST /api/thesis/asset/:coin/draft: extraction → preview, nothing written. */
+export async function draftRevision(store: ThesisStore, subject: ThesisSubject, req: ThesisDraftRequest, extract: ThesisExtractor): Promise<{ ok: true; draft: ThesisDraft } | { ok: false; error: string }> {
+  const open = await store.getOpen(subject);
+  const [ex, live] = await Promise.all([extract(`Coin: ${subject.key}\n${req.text}`), open ? store.listClaims(open.id, { live: true }) : Promise.resolve([])]);
+  if (!ex.ok) return { ok: false, error: ex.error };
+  return { ok: true, draft: draftFromExtraction(ex.extraction, req, live.map((c) => c.id)) };
+}
 
 export const readMemory = (store: ThesisStore, subject: ThesisSubject): Promise<ThesisMemory | null> => store.memory(subject, MEMORY_WINDOW);
 

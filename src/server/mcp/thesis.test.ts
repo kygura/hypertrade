@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { UrlChecker } from "../thesis/service.js";
 import { MemoryThesisStore } from "../thesis/store-memory.js";
 import { labRegistry } from "./lab.js";
 import { handleJsonRpc } from "./server.js";
@@ -7,9 +8,11 @@ import { ToolInputError, type ToolContext } from "./types.js";
 
 const ctx: ToolContext = { source: "mcp" };
 const NOW = new Date("2026-11-20T12:00:00.000Z");
-const tools = () => {
+/** No network in tests: the default checker would fetch the URL. */
+const noCheck: UrlChecker = async () => new Map();
+const tools = (check: UrlChecker = noCheck) => {
   const store = new MemoryThesisStore();
-  const t = Object.fromEntries(thesisTools(() => store, () => NOW).map((d) => [d.name, d]));
+  const t = Object.fromEntries(thesisTools(() => store, () => NOW, check).map((d) => [d.name, d]));
   return { store, run: (name: string, args: unknown) => t[name]!.run(args, ctx) as Promise<any> };
 };
 const inv = { kind: "invalidation", text: "ETH under 2000", check: { kind: "price_vs_level", asset: "ETH", op: "<", level: 2000 } };
@@ -54,9 +57,38 @@ describe("thesis MCP tools", () => {
     expect(await store.listOpen()).toHaveLength(1);
   });
 
+  test("revise stamps observed from the server's own fetch, with status and time; a dead link still lands", async () => {
+    const urls: string[][] = [];
+    const check: UrlChecker = async (u) => {
+      urls.push(u);
+      return new Map([
+        ["https://example.com/a", { status: 200, observed: true, at: NOW.toISOString() }],
+        ["https://example.com/dead", { status: 404, observed: false, at: NOW.toISOString() }],
+      ]);
+    };
+    const { run } = tools(check);
+    const src = (url: string) => ({ claimRef: 0, polarity: "confirms", source: { url, title: url } });
+    await run("thesis_revise", rev({ evidence: [src("https://example.com/a"), src("https://example.com/dead"), src("https://example.com/late")] }));
+    expect(urls).toEqual([["https://example.com/a", "https://example.com/dead", "https://example.com/late"]]);
+    const mem = await run("thesis_read", { kind: "asset", key: "ETH" });
+    const by = Object.fromEntries(mem.evidence.map((e: any) => [e.source.url, e.source]));
+    expect(by["https://example.com/a"]).toMatchObject({ observed: true, httpStatus: 200, checkedAt: NOW.toISOString() });
+    expect(by["https://example.com/dead"]).toMatchObject({ observed: false, httpStatus: 404 });
+    expect(by["https://example.com/late"].observed).toBe(false);
+    expect(by["https://example.com/late"].httpStatus).toBeUndefined();
+  });
+
+  test("a submitted httpStatus or checkedAt is dropped, not trusted", async () => {
+    const { run } = tools();
+    await run("thesis_revise", rev({ evidence: [{ claimRef: 0, polarity: "confirms", source: { url: "https://example.com/a", title: "A", observed: true, httpStatus: 200, checkedAt: NOW.toISOString() } }] }));
+    const src = (await run("thesis_read", { kind: "asset", key: "ETH" })).evidence[0].source;
+    expect(src.observed).toBe(false);
+    expect(src.httpStatus).toBeUndefined();
+  });
+
   test("tools/call over JSON-RPC returns the structured result", async () => {
     const store = new MemoryThesisStore();
-    const registry = { tools: thesisTools(() => store, () => NOW), serverInfo: { name: "t", version: "1" } };
+    const registry = { tools: thesisTools(() => store, () => NOW, noCheck), serverInfo: { name: "t", version: "1" } };
     const res = (await handleJsonRpc(registry, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "thesis_revise", arguments: rev() } }, ctx)) as any;
     expect(res.result.structuredContent.created).toBe(true);
   });

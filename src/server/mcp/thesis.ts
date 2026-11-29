@@ -1,12 +1,12 @@
 import { z } from "zod";
 import { THESIS_LIMITS } from "../../shared/thesisLedger.js";
 import { LedgerError } from "../thesis/ledger.js";
-import { ListArgsSchema, listTheses, parseRevisionBody, parseSubject, readMemory, reviseThesis } from "../thesis/service.js";
+import { ListArgsSchema, defaultUrlChecker, listTheses, parseRevisionBody, parseSubject, readMemory, reviseThesis, type UrlChecker } from "../thesis/service.js";
 import { thesisStore, type ThesisStore } from "../thesis/store.js";
 import { ToolInputError, type ToolDef, type ToolInputSchema } from "./types.js";
 
 // Thesis ledger tools (docs/THESIS.md): the same functions as routes/thesis.ts. Callers here are agents: author is
-// always `agent` and web sources are stored unobserved.
+// always `agent`, and a web source is observed only when the server's own fetch of it got a 2xx page (thesis/urlCheck.ts).
 
 const obj = (properties: Record<string, unknown>, required: string[] = []): ToolInputSchema => ({ type: "object", properties, ...(required.length && { required }), additionalProperties: false });
 const kindSchema = { type: "string", enum: ["asset", "theme"], description: "asset: a coin symbol key (ETH). theme: a lowercase slug key (eth-etf-flows)." };
@@ -14,7 +14,7 @@ const keySchema = { type: "string", description: "Asset symbol or theme slug." }
 const check = {
   type: "object",
   description:
-    'A checkable tape condition, one of: {kind:"metric_threshold",series,op,value}, {kind:"price_vs_level",asset,op,level}, {kind:"funding_sign",asset,sign:"positive"|"negative"}, {kind:"oi_change",asset,window_h,op,pct}, {kind:"event_exists",query,since_h}, {kind:"unknown",reason?}. op is one of > >= < <=. For an invalidation the check is TRUE when the thesis is wrong.',
+    'A checkable tape condition, one of: {kind:"metric_threshold",series,op,value}, {kind:"price_vs_level",asset,op,level}, {kind:"funding_sign",asset,sign:"positive"|"negative"}, {kind:"oi_change",asset,window_h,op,pct,price_dir?:"up"|"down"}, {kind:"price_held",asset,op,level,window_h}, {kind:"vs_btc",asset,window_h,op,pct}, {kind:"funding_z",asset,lookback_h,op,z}, {kind:"liquidations",asset,side:"long"|"short",window_h,op,usd}, {kind:"event_exists",query,since_h}, {kind:"unknown",reason?}. op is one of > >= < <=. For an invalidation the check is TRUE when the thesis is wrong.',
 };
 
 function subjectOf(args: unknown) {
@@ -27,7 +27,7 @@ function subjectOf(args: unknown) {
   }
 }
 
-export function thesisTools(store: () => ThesisStore = () => thesisStore(), now: () => Date = () => new Date()): ToolDef[] {
+export function thesisTools(store: () => ThesisStore = () => thesisStore(), now: () => Date = () => new Date(), checkUrls: UrlChecker = defaultUrlChecker(now)): ToolDef[] {
   return [
     {
       name: "thesis_read",
@@ -58,7 +58,7 @@ export function thesisTools(store: () => ThesisStore = () => thesisStore(), now:
     {
       name: "thesis_revise",
       title: "Revise a thesis",
-      description: `Opens the subject's thesis (revision 1) or appends the next revision to its open one. Returns { thesis, revision, created, addedClaims } with the new claims' stable ids. Every revision must leave at least one live invalidation claim (what would prove the thesis wrong, as a checkable check); a refusal says which rule failed and writes nothing. Retire a claim with retireClaimIds (its id from thesis_read); cite a source against a claim with evidence[].claimRef (a live claim id, an index into addClaims, or null). Submit one revision or none: if nothing changed, do not call this.`,
+      description: `Opens the subject's thesis (revision 1) or appends the next revision to its open one. Returns { thesis, revision, created, addedClaims } with the new claims' stable ids. Every revision must leave at least one live invalidation claim (what would prove the thesis wrong, as a checkable check); a refusal says which rule failed and writes nothing. Retire a claim with retireClaimIds (its id from thesis_read); cite a source against a claim with evidence[].claimRef (a live claim id, an index into addClaims, or null). The server fetches each evidence URL itself: a source is stored observed only when that fetch got a page (2xx); a dead link still lands, unobserved. Submit one revision or none: if nothing changed, do not call this.`,
       inputSchema: obj(
         {
           kind: kindSchema,
@@ -99,7 +99,7 @@ export function thesisTools(store: () => ThesisStore = () => thesisStore(), now:
           throw new ToolInputError(`${i.path.join(".") || "revision"}: ${i.code === "unrecognized_keys" ? "unknown argument" : i.message}`, i.path.join(".") || undefined);
         }
         try {
-          return await reviseThesis(store(), sub, input.data, { now });
+          return await reviseThesis(store(), sub, input.data, { now, checkUrls });
         } catch (err) {
           if (err instanceof LedgerError) throw new ToolInputError(`${err.code}: ${err.message}`);
           throw err;

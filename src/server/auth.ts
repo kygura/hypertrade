@@ -131,7 +131,7 @@ const PROPOSAL_PATH = /^\/moves\/[^/]+\/proposal$/;
 /** The extremes research session's verdict (routes/extremes.ts): code checks the kill level against the live mark and stores it; nothing approves or orders. */
 const VERDICT_PATH = /^\/extremes\/verdict$/;
 
-/** The research routine's thesis revision (routes/thesis.ts): author is stamped agent, web sources unobserved; closing a thesis stays operator-only. */
+/** The research routine's thesis revision (routes/thesis.ts): author is stamped agent, web sources are observed only when the server fetched them; closing a thesis stays operator-only. */
 const REVISE_PATH = /^\/thesis\/(asset|theme)\/[^/]+\/revise$/;
 
 /**

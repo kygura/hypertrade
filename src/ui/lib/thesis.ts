@@ -1,9 +1,12 @@
 import { z } from 'zod'
-import { LedgerClaimSchema, LedgerThesisSchema, ThesisMemorySchema, ThesisRevisionSchema, type ThesisMemory } from '../../shared/thesisLedger'
+import {
+  LedgerClaimSchema, LedgerThesisSchema, ThesisDraftSchema, ThesisMemorySchema, ThesisRevisionSchema, type ThesisDraft, type ThesisDraftRequest, type ThesisMemory,
+} from '../../shared/thesisLedger'
 import { api, ApiError, parseWith } from './api'
 
-// Typed /api/thesis client (the thesis ledger, src/shared/thesisLedger.ts). Read-only: agents write, the operator
-// reads. Parsed with the shared schemas. A coin with no thesis is a 404, returned as `null` rather than thrown.
+// Typed /api/thesis client (the thesis ledger, src/shared/thesisLedger.ts). Agents write over the bearer; the operator
+// writes from the coin page (draft, then revise, with the session cookie). Parsed with the shared schemas. A coin with
+// no thesis is a 404, returned as `null` rather than thrown.
 
 export const ThesisListSchema = z.object({ items: z.array(z.object({ thesis: LedgerThesisSchema, head: ThesisRevisionSchema, claims: z.array(LedgerClaimSchema) })) })
 export type ThesisListResponse = z.infer<typeof ThesisListSchema>
@@ -11,6 +14,7 @@ export type ThesisListItem = ThesisListResponse['items'][number]
 
 const list = parseWith(ThesisListSchema, 'thesis list')
 const memory = parseWith(ThesisMemorySchema, 'thesis')
+const draft = parseWith(ThesisDraftSchema, 'thesis draft')
 
 export const THESIS_POLL_MS = 60_000
 export const THESIS_LIST_LIMIT = 200
@@ -32,6 +36,10 @@ export const thesis = {
       throw e
     }
   },
+  /** The operator's text through the Intel extraction, as a revision preview. Nothing is written. */
+  draft: async (coin: string, req: ThesisDraftRequest): Promise<ThesisDraft> => draft(await api.post(`/thesis/asset/${encodeURIComponent(coin)}/draft`, req)),
+  /** Writes a confirmed preview (author operator: the cookie). */
+  revise: (coin: string, input: ThesisDraft['input']): Promise<unknown> => api.post(`/thesis/asset/${encodeURIComponent(coin)}/revise`, input),
 }
 
 /**

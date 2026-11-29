@@ -1,16 +1,18 @@
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { AsyncBody, Badge, SkeletonRows } from '../../components'
+import { AsyncBody, Badge, Button, SkeletonRows } from '../../components'
 import { fmtTs } from '../../lib/format'
 import type { LedgerClaim, LedgerEvidence, ThesisMemory } from '../../../shared/thesisLedger'
 import {
   ageShort, checkText, chipTone, evidenceClaimText, fmtValue, groupClaims, isTriggered, observedText, POLARITY, recordLink, safeHref, sortEvidence, stanceTone, statusTone, thesisMetaLine, triggeredClaims,
 } from './thesisLogic'
+import { ThesisAuthor } from './ThesisAuthor'
 
 // THESIS — the coin's living thesis from the ledger (src/shared/thesisLedger.ts), first block under the header.
-// Read-only: agents write theses, the operator reads them. Stance, status, head summary and what changed, the live
-// claims with their last observed value, WRONG IF (a triggered invalidation is the loudest line), the evidence
-// newest first and the revision history collapsed. No thesis is one quiet line. Nothing here judges or recommends.
+// Read first: stance, status, head summary and what changed, the live claims with their last observed value, WRONG IF
+// (a triggered invalidation is the loudest line), the evidence newest first (SEEN when the server fetched the page) and
+// the revision history collapsed. No thesis is one quiet line. Nothing here judges or recommends. Agents write theses;
+// the operator can too, behind the one WRITE / REVISE control (ThesisAuthor: extract, preview, confirm).
 
 export interface ThesisFeed {
   data: { memory: ThesisMemory | null } | null
@@ -22,14 +24,22 @@ export interface ThesisFeed {
 
 const LINK = 'text-xs text-text-secondary hover:text-text-primary underline underline-offset-2 break-words'
 
-export function ThesisPanel({ coin, feed, now }: { coin: string; feed: ThesisFeed; now: number }) {
+export function ThesisPanel({ coin, feed, now, authoring = false }: { coin: string; feed: ThesisFeed; now: number; authoring?: boolean }) {
+  const [writing, setWriting] = useState(authoring)
+  const open = feed.data?.memory?.thesis.status === 'open' ? feed.data.memory : null
   return (
     <section aria-labelledby="g-thesis" data-group="thesis" className="flex flex-col min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3 py-1.5 border-b border-border-subtle">
         <h2 id="g-thesis" className="label">
           THESIS
         </h2>
+        {feed.data && !writing && (
+          <Button tier="ghost" type="button" data-action="author" onClick={() => setWriting(true)}>
+            {open ? 'REVISE' : 'WRITE'}
+          </Button>
+        )}
       </div>
+      {writing && <ThesisAuthor coin={coin} hasThesis={open !== null} initialStance={open?.thesis.stance} onClose={() => setWriting(false)} onSaved={feed.refetch} />}
       <AsyncBody loading={feed.loading} data={feed.data} error={feed.error} offline={feed.offline} onRetry={feed.refetch} skeleton={<SkeletonRows rows={3} />}>
         {(d) => (d.memory ? <ThesisBody m={d.memory} coin={coin} now={now} /> : <p data-state="empty" className="px-3 py-2 text-xs text-text-secondary">no thesis yet for {coin}</p>)}
       </AsyncBody>
@@ -145,6 +155,11 @@ function EvidenceRow({ e, claim, coin, now }: { e: LedgerEvidence; claim: string
         <span aria-hidden="true">{pol.mark}</span> {pol.label}
       </Badge>
       <span className="label shrink-0">{e.kind}</span>
+      {e.kind === 'web' && e.source.observed && (
+        <span className="label shrink-0 text-green-text" title={e.source.checkedAt ? `fetched by the server ${fmtTs(e.source.checkedAt)}${e.source.httpStatus ? ` · HTTP ${e.source.httpStatus}` : ''}` : undefined}>
+          seen
+        </span>
+      )}
       <span className="min-w-0 break-words text-text-primary">{evidenceBody(e, coin)}</span>
       <span className="tabular text-text-secondary shrink-0" title={fmtTs(e.at)}>
         {ageShort(e.at, now)} ago
