@@ -33,9 +33,17 @@ export function fmtCheck(c: ThesisCheck): string {
     case 'funding_sign':
       return `${c.asset} funding ${c.sign}`
     case 'oi_change':
-      return `${c.asset} OI change ${c.window_h}h ${fmtOp(c.op)} ${fmtSigned(c.pct, Number.isInteger(c.pct) ? 0 : 1, '%')}`
+      return `${c.asset} OI change ${c.window_h}h ${fmtOp(c.op)} ${fmtSigned(c.pct, Number.isInteger(c.pct) ? 0 : 1, '%')}${c.price_dir ? `, price ${c.price_dir}` : ''}`
     case 'event_exists':
       return `event since ${c.since_h}h: "${c.query}"`
+    case 'price_held':
+      return `${c.asset} every 1h close ${c.window_h}h ${fmtOp(c.op)} ${fmtLevel(c.level)}`
+    case 'vs_btc':
+      return `${c.asset} vs BTC ${c.window_h}h ${fmtOp(c.op)} ${fmtSigned(c.pct, Number.isInteger(c.pct) ? 0 : 1, ' pts')}`
+    case 'funding_z':
+      return `${c.asset} funding z ${c.lookback_h}h ${fmtOp(c.op)} ${c.z}`
+    case 'liquidations':
+      return `${c.asset} ${c.side} liqs ${c.window_h}h ${fmtOp(c.op)} ${fmtLevel(c.usd)}`
     case 'unknown':
       return 'no automatic check'
   }
@@ -47,7 +55,11 @@ function fmtEvidenceValue(c: ThesisCheck, v: ThesisEvidence['value']): string {
   if (typeof v === 'string') return v
   switch (c.kind) {
     case 'price_vs_level':
+    case 'price_held':
+    case 'liquidations':
       return fmtLevel(v)
+    case 'vs_btc':
+      return fmtSigned(v, 1, ' pts')
     case 'oi_change':
       return fmtSigned(v, 1, '%')
     case 'funding_sign':

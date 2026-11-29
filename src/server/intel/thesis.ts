@@ -3,6 +3,8 @@ import { z } from "zod";
 import {
   AssetSchema,
   ThesisCheckSchema,
+  type FlowMetric,
+  type FlowRow,
   type IntelEvent,
   type SnapshotRow,
   type Thesis,
@@ -11,7 +13,9 @@ import {
   type ThesisClaim,
   type ThesisEvidence,
 } from "../../shared/intel.js";
+import { zRobust } from "../../shared/signalMath.js";
 import type { AssetCtx } from "../../shared/types.js";
+import { FUNDING_SIGMA_FLOOR } from "../moves/constants.js";
 import { claimsJsonSchema, validateLines } from "./claims.js";
 import { completeStructured, type LlmDeps, type LlmTrace } from "./llm.js";
 import type { Notifier } from "../desk/notify.js";
@@ -27,7 +31,7 @@ import { iso, round } from "./util.js";
 // contexts, events) — evaluateCheck is pure — and a recheck never calls the
 // model again.
 
-const THESIS_PROMPT_VERSION = "thesis.v1";
+const THESIS_PROMPT_VERSION = "thesis.v2";
 /** A current reading older than this does not decide a check (shown, status unknown). */
 const MAX_READING_AGE_MS = 24 * 3600_000;
 const EVENTS_LIMIT = 500;
@@ -40,6 +44,12 @@ export interface ThesisDeps {
   observations?(seriesIds: string[]): Promise<Array<{ seriesId: string; ts: Date | string; value: number }>>;
   /** Live Hyperliquid contexts (MarketData.ctxs); preferred over the latest snapshot. */
   ctxs?(): Promise<AssetCtx[]>;
+  /** Stored 1h candles (t = bar open, ms), ascending (db.getCandlesBetween); absent → price_held / vs_btc stay unknown. */
+  candles1h?(coin: string, from: Date, to: Date): Promise<Array<{ t: number; c: number }>>;
+  /** Stored hourly funding (t ms, rate a fraction), ascending (db.getFunding); absent → funding_z stays unknown. */
+  funding?(coin: string, from: Date, to: Date): Promise<Array<{ t: number; rate: number }>>;
+  /** intel_flow rows since `since` (IntelStore.flowSeries, Coinalyze); absent → liquidations stay unknown. */
+  flow?(asset: string, metric: FlowMetric, since: Date): Promise<FlowRow[]>;
   /** Where "premise no longer holds" goes; absent → no alert. */
   notifier?: Notifier;
   signal?: AbortSignal;
@@ -70,14 +80,33 @@ export interface CheckData {
   /** Snapshot at or before now − h, keyed `${asset}|${h}`. */
   prior: Record<string, SnapshotRow>;
   events: IntelEvent[];
+  /** Hourly closes per asset, keyed by close time (bar open + 1h, ms). */
+  closes?: Record<string, Record<number, number>>;
+  /** Hourly funding per asset, ascending. */
+  funding?: Record<string, Array<{ t: number; rate: number }>>;
+  /** Liquidation notional per `${asset}|${side}` (Coinalyze aggregate venue), ascending by bar time. */
+  liqs?: Record<string, Array<{ t: number; usd: number }>>;
 }
 
 const H = 3600_000;
+/** The latest funding row must be this recent for funding_z (hourly rows, synced every 15 min). */
+const FUNDING_FRESH_MS = 3 * H;
+/** funding_z needs at least this many prior hourly rows: half the lookback, never fewer than 24. */
+const fundingMinN = (lookbackH: number) => Math.max(24, Math.ceil(lookbackH / 2));
+/** Liquidation rows: the latest must be this recent and the first must start within one bar of the window. */
+const LIQ_FRESH_MS = 2 * H;
+const LIQ_BAR_MS = 15 * 60_000;
+const LIQ_VENUE = "agg";
+const hourFloor = (t: number) => Math.floor(t / H) * H;
+const liqKey = (asset: string, side: "long" | "short") => `${asset}|${side}`;
+const signedPct = (v: number) => `${v > 0 ? "+" : ""}${v}%`;
 const priorKey = (asset: string, h: number) => `${asset}|${h}`;
 
 function cmp(a: number, op: ">" | ">=" | "<" | "<=", b: number): boolean {
   return op === ">" ? a > b : op === ">=" ? a >= b : op === "<" ? a < b : a <= b;
 }
+
+const candleSource = (asset: string): ThesisEvidence["source"] => ({ label: "candles 1h", url: `/markets/${asset}` });
 
 function readingSource(asset: string, r: Reading): ThesisEvidence["source"] {
   return { label: r.source === "live" ? "hyperliquid" : "snapshot", url: `/markets/${asset}` };
@@ -125,8 +154,71 @@ export function evaluateCheck(check: ThesisCheck, data: CheckData): CheckResult 
       // The baseline must sit in [now − 2·window, now − window], or the change is over the wrong span.
       if (!r || r.oiUsd === null || !p || p.oiUsd === null || p.oiUsd <= 0) return { status: "unknown" };
       if (Date.parse(p.ts) < now - 2 * check.window_h * H) return { status: "unknown" };
-      const pct = (r.oiUsd / p.oiUsd - 1) * 100;
-      return fromReading(check.asset, round(pct, 2), (v) => cmp(v, check.op, check.pct));
+      const pct = round((r.oiUsd / p.oiUsd - 1) * 100, 2);
+      const dir = check.price_dir;
+      if (!dir) return fromReading(check.asset, pct, (v) => cmp(v, check.op, check.pct));
+      // OI and price over the same span, from the same two readings; a flat price matches neither direction.
+      if (!(p.price > 0)) return { status: "unknown" };
+      const px = round((r.price / p.price - 1) * 100, 2);
+      const res = fromReading(check.asset, pct, (v) => cmp(v, check.op, check.pct) && (dir === "up" ? px > 0 : px < 0));
+      return res.evidence ? { ...res, evidence: { ...res.evidence, value: `OI ${signedPct(pct)}, price ${signedPct(px)}` } } : res;
+    }
+    case "price_held": {
+      // Every hourly close in (now − window, last full hour]. One close past the level contradicts it even with gaps;
+      // supported needs every close present (a missing or not-yet-synced bar leaves it unknown).
+      const closes = data.closes?.[check.asset];
+      if (!closes) return { status: "unknown" };
+      const above = check.op === ">" || check.op === ">=";
+      let worst: { t: number; c: number } | null = null;
+      let missing = false;
+      for (let t = hourFloor(now); t > now - check.window_h * H; t -= H) {
+        const c = closes[t];
+        if (c === undefined) missing = true;
+        else if (!worst || (above ? c < worst.c : c > worst.c)) worst = { t, c };
+      }
+      if (!worst) return { status: "unknown" };
+      const evidence: ThesisEvidence = { value: round(worst.c, 8), source: candleSource(check.asset), ts: iso(new Date(worst.t)) };
+      if (!cmp(worst.c, check.op, check.level)) return { status: "contradicted", evidence };
+      return { status: missing ? "unknown" : "supported", evidence };
+    }
+    case "vs_btc": {
+      // Close-to-close over whole hours ending at the last full hour, the same two bars for the coin and for BTC.
+      const end = hourFloor(now);
+      const start = end - check.window_h * H;
+      const ret = (asset: string): number | null => {
+        const c0 = data.closes?.[asset]?.[start];
+        const c1 = data.closes?.[asset]?.[end];
+        return c0 && c1 && c0 > 0 ? (c1 / c0 - 1) * 100 : null;
+      };
+      const a = ret(check.asset);
+      const b = ret("BTC");
+      if (a === null || b === null) return { status: "unknown" };
+      const v = round(a - b, 2);
+      return { status: cmp(v, check.op, check.pct) ? "supported" : "contradicted", evidence: { value: v, source: candleSource(check.asset), ts: iso(new Date(end)) } };
+    }
+    case "funding_z": {
+      const rows = data.funding?.[check.asset];
+      const last = rows?.at(-1);
+      if (!rows || !last || now - last.t > FUNDING_FRESH_MS) return { status: "unknown" };
+      const base = rows.filter((r) => r.t < last.t && r.t >= last.t - check.lookback_h * H).map((r) => r.rate);
+      if (base.length < fundingMinN(check.lookback_h)) return { status: "unknown" };
+      const z = round(zRobust(last.rate, base, FUNDING_SIGMA_FLOOR), 2);
+      if (!Number.isFinite(z)) return { status: "unknown" };
+      return { status: cmp(z, check.op, check.z) ? "supported" : "contradicted", evidence: { value: z, source: { label: "funding history", url: `/markets/${check.asset}` }, ts: iso(new Date(last.t)) } };
+    }
+    case "liquidations": {
+      const rows = data.liqs?.[liqKey(check.asset, check.side)];
+      const last = rows?.at(-1);
+      if (!rows || !last) return { status: "unknown" };
+      const from = now - check.window_h * H;
+      const sum = round(rows.reduce((s, r) => (r.t >= from && r.t <= now ? s + r.usd : s), 0), 2);
+      const ok = cmp(sum, check.op, check.usd);
+      const evidence: ThesisEvidence = { value: sum, source: { label: "coinalyze liquidations" }, ts: iso(new Date(last.t)) };
+      const covered = rows[0]!.t <= from + LIQ_BAR_MS && now - last.t <= LIQ_FRESH_MS;
+      if (covered) return { status: ok ? "supported" : "contradicted", evidence };
+      // Partial rows: the sum is a lower bound, so it decides only an "above" already met or a "below" already broken.
+      const above = check.op === ">" || check.op === ">=";
+      return { status: above && ok ? "supported" : !above && !ok ? "contradicted" : "unknown", evidence };
     }
     case "event_exists": {
       const words = tokens(check.query);
@@ -154,7 +246,7 @@ export function evaluateCheck(check: ThesisCheck, data: CheckData): CheckResult 
 export const invalidationStatus = (s: CheckStatus): "triggered" | "clear" | "unknown" => (s === "supported" ? "triggered" : s === "contradicted" ? "clear" : "unknown");
 
 /** What loadCheckData reads (a ThesisDeps satisfies it); the thesis ledger passes it without an LLM. */
-export type CheckDataDeps = Pick<ThesisDeps, "now" | "observations" | "ctxs"> & { store: Pick<IntelStore, "nearestSnapshot" | "listEvents"> };
+export type CheckDataDeps = Pick<ThesisDeps, "now" | "observations" | "ctxs" | "candles1h" | "funding" | "flow"> & { store: Pick<IntelStore, "nearestSnapshot" | "listEvents"> };
 
 /** Loads what the checks need. Every source is best effort: a failure leaves its checks unknown. */
 export async function loadCheckData(deps: CheckDataDeps, checks: ThesisCheck[]): Promise<CheckData> {
@@ -166,6 +258,15 @@ export async function loadCheckData(deps: CheckDataDeps, checks: ThesisCheck[]):
   const assets = [...new Set(checks.flatMap((c) => (c.kind === "price_vs_level" || c.kind === "funding_sign" || c.kind === "oi_change" ? [c.asset] : [])))];
   const windows = checks.flatMap((c) => (c.kind === "oi_change" ? [{ asset: c.asset, h: c.window_h }] : []));
   const sinceH = Math.max(0, ...checks.map((c) => (c.kind === "event_exists" ? c.since_h : 0)));
+  // Longest span each loader needs per asset (or asset|side), in hours.
+  const span = (pairs: Array<[string, number]>) => {
+    const m = new Map<string, number>();
+    for (const [k, h] of pairs) m.set(k, Math.max(m.get(k) ?? 0, h));
+    return m;
+  };
+  const closeSpans = span(checks.flatMap((c): Array<[string, number]> => (c.kind === "price_held" ? [[c.asset, c.window_h]] : c.kind === "vs_btc" ? [[c.asset, c.window_h], ["BTC", c.window_h]] : [])));
+  const fundingSpans = span(checks.flatMap((c): Array<[string, number]> => (c.kind === "funding_z" ? [[c.asset, c.lookback_h]] : [])));
+  const liqSpans = span(checks.flatMap((c): Array<[string, number]> => (c.kind === "liquidations" ? [[liqKey(c.asset, c.side), c.window_h]] : [])));
 
   if (series.length && deps.observations) {
     try {
@@ -204,6 +305,40 @@ export async function loadCheckData(deps: CheckDataDeps, checks: ThesisCheck[]):
         if (s) data.prior[priorKey(asset, h)] = s;
       } catch (e) {
         warn(`baseline snapshot ${asset}`, e);
+      }
+    }),
+    ...[...closeSpans].map(async ([asset, h]) => {
+      if (!deps.candles1h) return;
+      try {
+        // From the open of the bar that closes at the window start; the in-progress bar (closing after now) is dropped.
+        const bars = await deps.candles1h(asset, new Date(hourFloor(now.getTime()) - (h + 1) * H), now);
+        const closes: Record<number, number> = {};
+        for (const b of bars) if (Number.isFinite(b.c) && b.t + H <= now.getTime()) closes[b.t + H] = b.c;
+        (data.closes ??= {})[asset] = closes;
+      } catch (e) {
+        warn(`candles ${asset}`, e);
+      }
+    }),
+    ...[...fundingSpans].map(async ([asset, h]) => {
+      if (!deps.funding) return;
+      try {
+        const rows = await deps.funding(asset, new Date(now.getTime() - (h + 3) * H), now);
+        (data.funding ??= {})[asset] = rows.filter((r) => Number.isFinite(r.rate)).map((r) => ({ t: r.t, rate: r.rate }));
+      } catch (e) {
+        warn(`funding ${asset}`, e);
+      }
+    }),
+    ...[...liqSpans].map(async ([key, h]) => {
+      if (!deps.flow) return;
+      const [asset, side] = key.split("|") as [string, "long" | "short"];
+      try {
+        const rows = await deps.flow(asset, side === "long" ? "liq_long_usd" : "liq_short_usd", new Date(now.getTime() - (h + 1) * H));
+        (data.liqs ??= {})[key] = rows
+          .filter((r) => r.venue === LIQ_VENUE && Number.isFinite(r.value))
+          .map((r) => ({ t: Date.parse(r.ts), usd: r.value }))
+          .sort((a, b) => a.t - b.t);
+      } catch (e) {
+        warn(`liquidations ${key}`, e);
       }
     }),
     (async () => {
@@ -265,8 +400,16 @@ const thesisCheckJsonSchema = {
     obj("metric_threshold", { series: { type: "string", maxLength: 80, pattern: "^[A-Za-z0-9_.:-]+$" }, op: cmpOp, value: { type: "number" } }, ["series", "op", "value"]),
     obj("price_vs_level", { asset: assetJson, op: cmpOp, level: { type: "number", exclusiveMinimum: 0 } }, ["asset", "op", "level"]),
     obj("funding_sign", { asset: assetJson, sign: { type: "string", enum: ["positive", "negative"] } }, ["asset", "sign"]),
-    obj("oi_change", { asset: assetJson, window_h: hoursJson, op: cmpOp, pct: { type: "number", description: "percent, 5 = +5%" } }, ["asset", "window_h", "op", "pct"]),
+    obj(
+      "oi_change",
+      { asset: assetJson, window_h: hoursJson, op: cmpOp, pct: { type: "number", description: "percent, 5 = +5%" }, price_dir: { type: "string", enum: ["up", "down"] } },
+      ["asset", "window_h", "op", "pct"],
+    ),
     obj("event_exists", { query: { type: "string", minLength: 1, maxLength: 200 }, since_h: hoursJson }, ["query", "since_h"]),
+    obj("price_held", { asset: assetJson, op: cmpOp, level: { type: "number", exclusiveMinimum: 0 }, window_h: hoursJson }, ["asset", "op", "level", "window_h"]),
+    obj("vs_btc", { asset: assetJson, window_h: hoursJson, op: cmpOp, pct: { type: "number", description: "percentage points, 5 = beats BTC by 5" } }, ["asset", "window_h", "op", "pct"]),
+    obj("funding_z", { asset: assetJson, lookback_h: { type: "integer", minimum: 24, maximum: 2160 }, op: cmpOp, z: { type: "number" } }, ["asset", "lookback_h", "op", "z"]),
+    obj("liquidations", { asset: assetJson, side: { type: "string", enum: ["long", "short"] }, window_h: hoursJson, op: cmpOp, usd: { type: "number", minimum: 0 } }, ["asset", "side", "window_h", "op", "usd"]),
     obj("unknown", { reason: { type: "string", minLength: 1, maxLength: 300 } }, []),
   ],
 };
@@ -310,7 +453,11 @@ Return:
   · metric_threshold {series, op, value}: a stored series against a number. Series ids: fng.value (Fear & Greed 0–100), cg.btc_dominance (percent), cg.total_mcap_usd, llama.stablecoin_cap_usd, deribit.btc_dvol, fred.DGS10 and fred.DGS2 (percent), fred.spread_2s10s, fred.VIXCLS, fred.DTWEXBGS, fred.DCOILWTICO, fred.net_liquidity, hl.total_oi_usd, hl.funding_skew, hl.oi.<COIN> (USD), hl.funding.<COIN> (hourly rate).
   · price_vs_level {asset, op, level}: the current mark against a price.
   · funding_sign {asset, sign: "positive" | "negative"}: the current funding rate's sign.
-  · oi_change {asset, window_h, op, pct}: percent change of open interest over the last window_h hours (pct 5 = +5%).
+  · oi_change {asset, window_h, op, pct, price_dir?}: percent change of open interest over the last window_h hours (pct 5 = +5%). Add price_dir "up" or "down" when the claim also needs price to have moved that way over the same window ("OI builds into a rally").
+  · price_held {asset, op, level, window_h}: every hourly close of the last window_h hours against a price ("holds above 42 for 12h").
+  · vs_btc {asset, window_h, op, pct}: the asset's return minus BTC's return over the last window_h hours, in percentage points ("outperforms BTC by 5% over 72h" → op ">", pct 5).
+  · funding_z {asset, lookback_h, op, z}: robust z-score of the latest hourly funding rate against the previous lookback_h hours (lookback_h ≥ 24; z 2 = two sigmas above normal). Use for "funding is extreme / crowded / unusually negative".
+  · liquidations {asset, side: "long" | "short", window_h, op, usd}: summed USD notional of long or short liquidations over the last window_h hours.
   · event_exists {query, since_h}: a news, governance or calendar event matching the query's keywords in the last since_h hours. Use few, specific keywords.
   · unknown {reason}: nothing above can check it. Prefer this to a forced mapping.
   op is one of > >= < <=. Do not invent thresholds the thesis does not imply.
@@ -387,8 +534,12 @@ function checkWords(c: ThesisCheck): string {
     case "metric_threshold": return `${c.series} ${opWord[c.op]} ${c.value}`;
     case "price_vs_level": return `${c.asset} price ${opWord[c.op]} ${c.level}`;
     case "funding_sign": return `${c.asset} funding ${c.sign}`;
-    case "oi_change": return `${c.asset} open interest change over ${c.window_h}h ${opWord[c.op]} ${c.pct}%`;
+    case "oi_change": return `${c.asset} open interest change over ${c.window_h}h ${opWord[c.op]} ${c.pct}%${c.price_dir ? ` with price ${c.price_dir}` : ""}`;
     case "event_exists": return `event "${c.query}" in the last ${c.since_h}h`;
+    case "price_held": return `${c.asset} every hourly close of the last ${c.window_h}h ${opWord[c.op]} ${c.level}`;
+    case "vs_btc": return `${c.asset} return minus BTC return over ${c.window_h}h ${opWord[c.op]} ${c.pct} points`;
+    case "funding_z": return `${c.asset} funding z (${c.lookback_h}h lookback) ${opWord[c.op]} ${c.z}`;
+    case "liquidations": return `${c.asset} ${c.side} liquidations over ${c.window_h}h ${opWord[c.op]} ${c.usd} USD`;
     case "unknown": return "unchecked";
   }
 }

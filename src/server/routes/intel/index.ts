@@ -109,6 +109,9 @@ export function defaultIntelDeps(env: Record<string, string | undefined> = proce
     now,
     observations: (ids) => db.latestObservations(ids),
     ctxs: terminal.ctxs,
+    candles1h: terminal.candles1h,
+    funding: terminal.funding,
+    flow: (asset, metric, since) => store.flowSeries(asset, metric, since),
     notifier,
   };
   const candles = async (asset: string, from: Date, to: Date) => db.getCandlesBetween(asset, "1h", from, to);

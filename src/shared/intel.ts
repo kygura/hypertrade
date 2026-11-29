@@ -620,8 +620,17 @@ export const ThesisCheckSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("metric_threshold"), series: SeriesIdSchema, op: CmpOpSchema, value: Num }).strict(),
   z.object({ kind: z.literal("price_vs_level"), asset: AssetSchema, op: CmpOpSchema, level: Pos }).strict(),
   z.object({ kind: z.literal("funding_sign"), asset: AssetSchema, sign: z.enum(["positive", "negative"]) }).strict(),
-  z.object({ kind: z.literal("oi_change"), asset: AssetSchema, window_h: HoursSchema, op: CmpOpSchema, pct: Num }).strict(),
+  /** price_dir: the price change over the same window must also be up (> 0) or down (< 0). */
+  z.object({ kind: z.literal("oi_change"), asset: AssetSchema, window_h: HoursSchema, op: CmpOpSchema, pct: Num, price_dir: z.enum(["up", "down"]).optional() }).strict(),
   z.object({ kind: z.literal("event_exists"), query: Text(200), since_h: HoursSchema }).strict(),
+  /** Every hourly close in the last window_h hours `op` level. */
+  z.object({ kind: z.literal("price_held"), asset: AssetSchema, op: CmpOpSchema, level: Pos, window_h: HoursSchema }).strict(),
+  /** asset return minus BTC return over window_h, in percent (5 = outperforms by 5 points). */
+  z.object({ kind: z.literal("vs_btc"), asset: AssetSchema, window_h: HoursSchema, op: CmpOpSchema, pct: Num }).strict(),
+  /** Robust z of the latest hourly funding against the lookback_h hours before it. */
+  z.object({ kind: z.literal("funding_z"), asset: AssetSchema, lookback_h: z.number().int().min(24).max(2160), op: CmpOpSchema, z: Num }).strict(),
+  /** Summed liquidation notional (USD, Coinalyze aggregate) of one side over window_h. */
+  z.object({ kind: z.literal("liquidations"), asset: AssetSchema, side: z.enum(["long", "short"]), window_h: HoursSchema, op: CmpOpSchema, usd: z.number().finite().nonnegative() }).strict(),
   z.object({ kind: z.literal("unknown"), reason: Text(300).optional() }).strict(),
 ]);
 export type ThesisCheck = z.infer<typeof ThesisCheckSchema>;

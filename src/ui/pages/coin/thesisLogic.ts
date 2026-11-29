@@ -1,7 +1,7 @@
 import type { ThesisCheck } from '../../../shared/intel'
 import type { EvidencePolarity, LedgerClaim, LedgerEvidence, LedgerThesis, ThesisMemory, ThesisRevision } from '../../../shared/thesisLedger'
 import type { Tone } from '../../components'
-import { fmtDur, MINUS } from '../../lib/format'
+import { fmtDur, fmtUsdCompact, MINUS } from '../../lib/format'
 import type { ThesisListItem } from '../../lib/thesis'
 
 // THESIS panel logic (coin page) and the queue marker. Pure: no I/O, `now` is injected. Facts only: the server
@@ -32,9 +32,17 @@ export function checkText(c: ThesisCheck): string {
     case 'funding_sign':
       return `${c.asset} funding ${c.sign}`
     case 'oi_change':
-      return `${c.asset} OI ${OP[c.op]} ${fmtNum(c.pct)}% over ${c.window_h}h`
+      return `${c.asset} OI ${OP[c.op]} ${fmtNum(c.pct)}% over ${c.window_h}h${c.price_dir ? ` with price ${c.price_dir}` : ''}`
     case 'event_exists':
       return `event “${c.query}” within ${c.since_h}h`
+    case 'price_held':
+      return `${c.asset} every 1h close ${OP[c.op]} ${fmtNum(c.level)} for ${c.window_h}h`
+    case 'vs_btc':
+      return `${c.asset} vs BTC ${OP[c.op]} ${fmtNum(c.pct)} pts over ${c.window_h}h`
+    case 'funding_z':
+      return `${c.asset} funding z ${OP[c.op]} ${fmtNum(c.z)} (${c.lookback_h}h lookback)`
+    case 'liquidations':
+      return `${c.asset} ${c.side} liquidations ${OP[c.op]} ${fmtUsdCompact(c.usd)} over ${c.window_h}h`
     case 'unknown':
       return c.reason ? `not checkable: ${c.reason}` : 'not checkable'
   }
