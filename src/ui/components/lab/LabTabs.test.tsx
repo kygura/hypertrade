@@ -4,18 +4,18 @@ import { MemoryRouter } from "react-router";
 import { isResearchPath, LabTabs } from "./LabTabs";
 
 // The RESEARCH row in workflow order (docs/RESEARCH.md "Nav"). Rendered without a LabDataProvider, as the
-// board does: no Lab load is needed and the pulse dot (PULSE page only) comes from the caller.
-const render = (path: string, pulseFiring?: boolean) =>
+// board does: no Lab load is needed.
+const render = (path: string) =>
   renderToStaticMarkup(
     <MemoryRouter initialEntries={[path]}>
-      <LabTabs pulseFiring={pulseFiring} />
+      <LabTabs />
     </MemoryRouter>,
   );
 const labels = (html: string) => (html.match(/<button[^>]*>.*?<\/button>/g) ?? []).map((b) => b.replace(/<span class="md:hidden">[^<]*<\/span>/, "").replace(/<[^>]+>/g, "").replace(/ · rule firing/, ""));
 const checked = (html: string) => (html.match(/<button[^>]*>/g) ?? []).findIndex((b) => b.includes('aria-checked="true"'));
 
 describe("LabTabs", () => {
-  test("BOARD · STUDY · RULES · BRANCHES; SEARCH, RUNS and PULSE are off the row", () => {
+  test("BOARD · STUDY · RULES · BRANCHES; SEARCH and RUNS are off the row", () => {
     expect(labels(render("/board"))).toEqual(["BOARD", "STUDY", "RULES", "BRANCHES"]);
   });
   test("each route checks its tab; the board is BOARD", () => {
@@ -31,17 +31,6 @@ describe("LabTabs", () => {
     expect(checked(render("/lab/runs/r1"))).toBe(2);
     expect(labels(render("/lab/runs"))).toEqual(["BOARD", "STUDY", "RUNS", "RULES", "BRANCHES"]);
     expect(checked(render("/lab/runs"))).toBe(2);
-    expect(labels(render("/lab/pulse"))).toEqual(["BOARD", "STUDY", "RULES", "PULSE", "BRANCHES"]);
-    expect(checked(render("/lab/pulse"))).toBe(3);
-  });
-  test("the pulse dot shows only on the PULSE page: it follows pulseFiring, unknown is no dot and a neutral title", () => {
-    expect(render("/board", true)).not.toContain("bg-green");
-    expect(render("/lab/pulse", true)).toContain("bg-green");
-    expect(render("/lab/pulse", false)).not.toContain("bg-green");
-    expect(render("/lab/pulse", false)).toContain('title="no catalogued rule is firing"');
-    const unknown = render("/lab/pulse");
-    expect(unknown).toContain('title="pulse not loaded"');
-    expect(unknown).not.toContain("inline-block w-1.5 h-1.5");
   });
   test("isResearchPath", () => {
     for (const p of ["/board", "/lab", "/lab/study", "/branches", "/branches/x"]) expect(isResearchPath(p)).toBe(true);

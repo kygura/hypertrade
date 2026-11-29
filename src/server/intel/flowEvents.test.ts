@@ -86,7 +86,7 @@ describe("flowAlerts", () => {
     ]);
     const r = await flowAlerts(deps, NOW);
     expect(r.events).toHaveLength(1);
-    expect(r.events[0]).toMatchObject({ sources: [{ label: "coinalyze:agg", url: "/asset/SOL" }], flag: { kind: "crossing", name: "long_short_ratio>2", window: "1h", numbers: { from: 1.5, to: 2.5, threshold: 2 } } });
+    expect(r.events[0]).toMatchObject({ sources: [{ label: "coinalyze:agg", url: "/coin/SOL" }], flag: { kind: "crossing", name: "long_short_ratio>2", window: "1h", numbers: { from: 1.5, to: 2.5, threshold: 2 } } });
     expect(r.alerts[0]!.line).toMatchObject({ tag: "observed", source: { label: "coinalyze:agg" } });
     expect(r.alerts[0]!.materiality).toBe(0); // no z yet (too few samples) → score 0 → batched
     expect(r.alerts[0]!.route).toBe("batch");

@@ -19,8 +19,6 @@ import {
   OrderConfirmResponseSchema,
   OrderPreviewSchema,
   PositionsResponseSchema,
-  QueryParseResponseSchema,
-  QueryResultSchema,
   ResearchResultSchema,
   ReviewsResponseSchema,
   ThesesResponseSchema,
@@ -52,11 +50,8 @@ import {
   type OrderPreview,
   type OrderPreviewRequest,
   type PositionsResponse,
-  type QueryParseResponse,
-  type QueryResult,
   type ResearchResult,
   type Review,
-  type ScreenerDslInput,
   type Thesis,
   type Trade,
   type TradeNote,
@@ -123,7 +118,7 @@ export const intel = {
     parseWith(WatchlistResponseSchema, 'intel')(await api.put(`${base}/watchlist`, { items })),
 
   // ── brief + reviews (I0.14) ──
-  /** Logs a review. Only a real open calls this (docs/design/terminal.md §1.5); `deeplink` for `/terminal?review=1`. */
+  /** Logs a review. Only a real open calls this (docs/design/terminal.md §1.5); `deeplink` for a Telegram link. */
   brief: async (via: Review['via'] = 'ui'): Promise<Brief> => parseWith(BriefSchema, 'intel')(await api.post(`${base}/brief`, { via })),
   latestBrief: async (): Promise<Brief | null> => parseWith(BriefLatestResponseSchema, 'intel')(await api.get(`${base}/brief/latest`)).brief,
   reviews: async (limit?: number): Promise<Review[]> =>
@@ -166,11 +161,6 @@ export const intel = {
   createThesis: async (text: string): Promise<Thesis> => parseWith(ThesisSchema, 'intel')(await api.post(`${base}/theses`, { text })),
   checkThesis: async (id: string): Promise<Thesis> => parseWith(ThesisSchema, 'intel')(await api.post(`${base}/theses/${enc(id)}/check`)),
   deleteThesis: (id: string): Promise<void> => api.del(`${base}/theses/${enc(id)}`).then(done),
-
-  // ── screener (I0.17) ──
-  parseQuery: async (question: string): Promise<QueryParseResponse> =>
-    parseWith(QueryParseResponseSchema, 'intel')(await api.post(`${base}/query/parse`, { question })),
-  runQuery: async (dsl: ScreenerDslInput): Promise<QueryResult> => parseWith(QueryResultSchema, 'intel')(await api.post(`${base}/query/run`, { dsl })),
 
   // ── order copilot (I0.18) ──
   previewOrder: async (req: OrderPreviewRequest): Promise<OrderPreview> =>

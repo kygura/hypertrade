@@ -1,6 +1,7 @@
 # Consolidation — one front, fewer cells, one way to do each thing
 
-Status: Done: all four PRs shipped, including the type-scale codemod and its grep check
+Status: Done, and the hidden screens it left behind are deleted (2026-11-29, docs/TASKS.md): the shell has three cells
+(QUEUE, RESEARCH, TRADE), one coin page, and the tables below describe the earlier states. All four PRs shipped, including the type-scale codemod and its grep check
 (`bun run check:type-scale`; the scale classes set font-size only). Deferred, not done:
 the optional `runToolLoop` extraction (the analyst and desk loops stay separate), and a
 human visual pass on the non-default themes. This file is the contract for the
@@ -45,8 +46,8 @@ engine governor; flow flags, scanner setups, tripwires, desk triggers and Lab ru
 
 ## Target nav (5 cells)
 
-Superseded on 2026-11-11 by the three-cell nav (MOVES, RESEARCH, TRADE) in docs/RESEARCH.md "Nav"; the
-table below is the earlier state. The routes it lists all still work.
+Superseded on 2026-11-11 by the three-cell nav (QUEUE, RESEARCH, TRADE) in docs/RESEARCH.md "Nav"; the
+table below is the earlier state. The routes it lists as hidden were deleted on 2026-11-29 and redirect (docs/TASKS.md).
 
 The trading front is one cell. Its tabs read left to right as a funnel from **intel**
 (what changed, what I know) to **act** (what to place, approve or kill), so the operator
@@ -60,11 +61,11 @@ walks one surface instead of choosing between Cockpit, Terminal and Desk.
 | ASK | Free-form question to the analyst | `/analyst` (ASK and SIMULATE) |
 | ENGINE | External Hyperion console | `/strategies`, `/decisions`, `/governor` and drills |
 
-Route URLs do not change, except `/overview`, which redirects to `/markets`, and the
-Cockpit feed, which moved from `/` to `/feed`: `/` is the Research board, and an old
-`/?id=…` (any Cockpit param) redirects to `/feed` with the query intact.
-`/?review=1` keeps redirecting to `/terminal?review=1`.
-Telegram deep links (`/order`, `/desk`, `/asset/:coin`) keep working.
+Route URLs did not change in the four PRs, except `/overview` (to `/markets`) and the Cockpit feed (from `/` to `/feed`).
+Since 2026-11-29 the hidden screens are gone and their paths redirect: `/terminal`, `/watch`, `/theses`, `/query` and
+`/feed` (without a coin) to `/queue`; `/asset/:coin`, `/cycles/:coin` and `/feed?coin=` to `/coin/:coin`; `/markets`,
+`/sectors`, `/state`, `/cycles`, `/overview` to `/moves`; `/strategies*`, `/decisions*`, `/governor` to `/desk`; `/lab/pulse`
+to `/lab/catalogue`. `/?review=1` and the Telegram links go to `/queue`. `/order` and `/desk` keep working.
 
 Not merged, on purpose: Desk ASK stays inside DESK (it proposes trades, persists runs,
 serves Telegram `/ask`; the analyst is read-only). `/order` stays its own route. The

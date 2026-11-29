@@ -176,10 +176,9 @@ const RADAR_TERMS: readonly Term[] = [
 ]
 
 export function BoardView(p: BoardViewProps) {
-  const firing = p.board.data?.pulse ? p.board.data.pulse.firing > 0 : undefined
   return (
     <PageContainer className="pb-3 md:pb-[var(--gutter)] flex flex-col">
-      <LabTabs pulseFiring={firing} />
+      <LabTabs />
       <HeaderLine board={p.board.data} coin={p.coin} onClearCoin={p.onClearCoin} />
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 mt-2 min-w-0">
         <section aria-label="signals" className="lg:col-span-8 min-w-0">

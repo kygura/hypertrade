@@ -7,8 +7,6 @@ import { AlertItem } from "./AlertItem";
 import { paneOf, timelineRows } from "./AssetTimeline";
 import { flowEventText } from "./EventList";
 import { cellTitle, chipText, degradedChips, firingChips, flagWord, fmtHeatDelta, HEAT_COLUMNS, numbersLine, zBucket } from "./flow";
-import { FlowPanel } from "./FlowPanel";
-import { terminalTabOf } from "./TerminalTabs";
 
 // DESIGN-terminal §15: pure helpers (z bucket, column order, chip copy) plus
 // render-checks (react-dom/server, no jsdom) of the FLOW panel's named states.
@@ -86,56 +84,10 @@ describe("asset page helpers", () => {
     expect(rows[0]!.ls).toBe(1.4);
   });
 
-  test("?metric= maps to a pane; /asset/:coin is the TERMINAL tab", () => {
+  test("?metric= maps to a pane", () => {
     expect(paneOf("funding")).toBe("funding");
     expect(paneOf("spread_bps")).toBe("depth");
     expect(paneOf("perp_volume_usd")).toBeNull();
-    expect(terminalTabOf("/asset/HYPE")).toBe("terminal");
-  });
-});
-
-describe("FlowPanel states", () => {
-  const state = (p: Partial<IntelState<HeatmapResponse>>): IntelState<HeatmapResponse> => ({ data: null, loading: false, error: null, offline: null, fetchedAt: null, refetch: () => {}, setData: () => {}, ...p });
-  const render = (s: IntelState<HeatmapResponse>) =>
-    renderToStaticMarkup(
-      <MemoryRouter>
-        <FlowPanel state={s} window="6h" onWindow={() => {}} />
-      </MemoryRouter>,
-    );
-  const data: HeatmapResponse = {
-    rows: [{ asset: "HYPE", held: true, materiality: 0.7 }, { asset: "ETH", held: false, materiality: 0.1 }],
-    metrics: [...HEATMAP_METRICS],
-    cells: [
-      { asset: "HYPE", metric: "oi_usd", z: 3.1, delta: 18.4 },
-      { asset: "HYPE", metric: "price", z: 0.4, delta: 0.2 },
-      { asset: "HYPE", metric: "liq_usd", z: 2.5, delta: 1e6 },
-    ],
-    flags: [flag({ numbers: { funding_z: 2.4 } })],
-    flow: { ok: false, error: "no_source" },
-    asOf: new Date().toISOString(),
-  };
-
-  test("skeleton, offline, error, empty", () => {
-    expect(render(state({ loading: true }))).toContain("pulse-label");
-    expect(render(state({ offline: "api unreachable" }))).toContain("API UNREACHABLE");
-    expect(render(state({ error: "boom" }))).toContain("boom");
-    expect(render(state({ data: { ...data, rows: [] } }))).toContain("nothing held or watched");
-  });
-
-  test("grid: window switch, ramp, sticky asset, FLOW · NO SOURCE, flags", () => {
-    const html = render(state({ data }));
-    expect(html).toContain('aria-label="flow window"');
-    expect(html).toContain("FLOW · NO SOURCE");
-    expect(html).toContain("var(--color-mom-pos2)");
-    expect(html).toContain(">+3.1<");
-    expect(html).toContain("sticky left-0");
-    expect(html).toContain("CROWDED LONG · HYPE 24H");
-    expect(html).toContain(">crowded long<");
-    // no source: the FLOW cells stay null even when the server sent a z
-    expect(html).not.toContain(">+2.5<");
-    expect(html).toContain("no flow source configured — see docs/research/flow-sources.md");
-    expect(html.match(/<tr[^>]*tabindex="0"/g) ?? []).toHaveLength(2);
-    expect(html).not.toContain("no detectors firing");
   });
 });
 

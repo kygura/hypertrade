@@ -11,8 +11,8 @@ describe("AppShell NAV", () => {
     for (const n of NAV) expect(n.tab.length).toBeLessThanOrEqual(5);
   });
 
-  test("QUEUE is the landing cell: active for its tabs, the coin page, the hidden market pages and their drills", () => {
-    for (const p of ["/queue", "/coin/SOL", "/moves", "/markets", "/markets/HYPE", "/sectors", "/state", "/cycles", "/cycles/eth", "/htf"]) {
+  test("QUEUE is the landing cell: active for its tabs and the coin page", () => {
+    for (const p of ["/queue", "/coin/SOL", "/moves", "/htf"]) {
       expect(activeCells(p)).toEqual(["QUEUE"]);
     }
   });
@@ -23,18 +23,18 @@ describe("AppShell NAV", () => {
     }
   });
 
-  test("TRADE is active for its tabs and the hidden trade pages; ASK and ENGINE are no cell", () => {
-    for (const p of ["/desk", "/order", "/journal", "/feed", "/terminal", "/watch", "/theses", "/query", "/asset/HYPE"]) {
+  test("TRADE is active for its three tabs; ASK and the retired screens are no cell", () => {
+    for (const p of ["/desk", "/order", "/journal"]) {
       expect(activeCells(p)).toEqual(["TRADE"]);
     }
-    for (const p of ["/", "/analyst", "/strategies/x", "/decisions", "/governor", "/overview", "/labx"]) expect(activeCells(p)).toEqual([]);
+    for (const p of ["/", "/analyst", "/feed", "/terminal", "/asset/HYPE", "/strategies/x", "/decisions", "/governor", "/overview", "/labx"]) expect(activeCells(p)).toEqual([]);
   });
 });
 
 describe("MarketTabs", () => {
-  test("QUEUE, MOVES, HTF on the row; MARKETS, SECTORS, STATE and CYCLES are hidden", () => {
+  test("QUEUE, MOVES, HTF on the row, none hidden", () => {
     expect(MARKET_TABS.filter((t) => !t.hidden).map((t) => t.label)).toEqual(["QUEUE", "MOVES", "HTF"]);
-    expect(MARKET_TABS.filter((t) => t.hidden).map((t) => t.label)).toEqual(["MARKETS", "SECTORS", "STATE", "CYCLES"]);
+    expect(MARKET_TABS.filter((t) => t.hidden)).toEqual([]);
     expect(MARKET_TABS[0]!.to).toBe("/queue");
   });
 });

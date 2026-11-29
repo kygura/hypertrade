@@ -8,7 +8,6 @@ import { makeService, ScriptedProvider } from "../../desk/testkit.js";
 import { ensureSeedEdges } from "../../intel/graph.js";
 import type { LlmDeps } from "../../intel/llm.js";
 import { loadExposure, watchedAssets } from "../../intel/positions.js";
-import type { ReadClient } from "../../intel/screener.js";
 import { MemoryIntelStore } from "../../intel/store.js";
 import { createIntelRoutes, type IntelDeps } from "./index.js";
 
@@ -34,7 +33,6 @@ function setup() {
   const llm: LlmDeps = { makeProvider: () => null, cache: store, now: () => NOW, dailyCap: 200 };
   const kit = makeService();
   const thesisProvider = new ScriptedProvider("strong-model", () => [{ calls: [{ name: "emit", input: thesisEmit }] }]);
-  const failing: ReadClient = { begin: async () => Promise.reject(new Error("no database in tests")) };
   const deps: IntelDeps = {
     store,
     env,
@@ -52,7 +50,6 @@ function setup() {
     thesis: { store, llm: { ...llm, makeProvider: () => thesisProvider }, now: () => NOW, ctxs: async () => [sol] },
     copilot: () => ({ llm, desk: kit.service }),
     docwatch: { store, llm, now: () => NOW, env: {}, fetch: async () => new Response("<p>v1</p>", { headers: { "content-type": "text/html" } }), lookup: async () => [{ address: "93.184.216.34", family: 4 }], routeAlert: async () => ({ alertedAssets: [] }) },
-    queryClient: () => failing,
   };
   const app = new Hono().basePath("/api").route("/intel", createIntelRoutes(deps));
   app.notFound((c) => c.json({ route: "missing" }, 404));
@@ -130,9 +127,6 @@ describe("createIntelRoutes ↔ ui/lib/intel.ts", () => {
     expect(await call(() => intel.checkThesis(thesis.id))).toMatchObject({ id: thesis.id });
     await call(() => intel.deleteThesis(thesis.id));
 
-    expect(await call(() => intel.parseQuery("funding flips"))).toEqual({ status: 503 }); // no provider
-    expect(await call(() => intel.runQuery({ source: "snapshots", select: ["asset"], since_h: 24 }))).toEqual({ status: 500 }); // fake client refuses
-
     const watch = (await call(() => intel.addWatch({ kind: "url", target: "https://docs.example.com/fees", label: "Fees", asset: "SOL" }))) as { id: string };
     expect(watch.id).toBeString();
     await call(() => intel.checkWatch(watch.id));
@@ -152,7 +146,6 @@ describe("createIntelRoutes ↔ ui/lib/intel.ts", () => {
       "GET /api/intel/graph", "POST /api/intel/graph/edges", "DELETE /api/intel/graph/edges",
       "GET /api/intel/journal", "PUT /api/intel/journal/desk%3AETH%3A1/note", "POST /api/intel/journal/tag", "GET /api/intel/journal/report/latest", "POST /api/intel/journal/report",
       "GET /api/intel/theses", "POST /api/intel/theses", "POST /api/intel/theses/:id/check", "DELETE /api/intel/theses/:id",
-      "POST /api/intel/query/parse", "POST /api/intel/query/run",
       "GET /api/intel/watches", "POST /api/intel/watches", "DELETE /api/intel/watches/:id", "GET /api/intel/watches/:id/changes", "POST /api/intel/watches/:id/check",
     ]) {
       expect(hit.has(ep)).toBe(true);

@@ -36,54 +36,27 @@ const Queue = page(() => import('./pages/queue/Queue').then((m) => ({ default: m
 const CoinPage = page(() => import('./pages/coin/CoinPage').then((m) => ({ default: m.CoinPage })))
 // The analyst page (also the ASK drawer's parts): its own chunk, loaded with /analyst or the first ASK open.
 const Analyst = page(() => import('./pages/Analyst').then((m) => ({ default: m.Analyst })))
-// Cycles (ported from hl-cycles): canvas + Recharts charts, loaded with the route.
-const Cycles = page(() => import('./pages/Cycles').then((m) => ({ default: m.Cycles })))
 // BTC Vector regime screen (ported from hl-cycles): canvas chart, loaded with the route.
 const Vector = page(() => import('./pages/Vector').then((m) => ({ default: m.Vector })))
 // Lab (docs/design/README.md §10.9): research view, loaded with its routes.
 const Lab = page(() => import('./pages/Lab').then((m) => ({ default: m.Lab })))
 const LabRule = page(() => import('./pages/LabRule').then((m) => ({ default: m.LabRule })))
-const LAB_TAB_PATHS = ['/lab/study', '/lab/search', '/lab/runs', '/lab/runs/:runId', '/lab/catalogue', '/lab/pulse']
+const LAB_TAB_PATHS = ['/lab/study', '/lab/search', '/lab/runs', '/lab/runs/:runId', '/lab/catalogue']
 // Research board (docs/RESEARCH.md "Board") at `/board`. `/` is no page: Root sends it to the landing
-// `/queue`, old Cockpit queries (`/?id=…`) to `/feed`, `/?review=1` to `/terminal?review=1` and an old
-// board link (`/?coin=…`) to `/board`.
+// `/queue`, an old board link (`/?coin=…`) to `/board`.
 const Board = page(() => import('./pages/research/Board').then((m) => ({ default: m.Board })))
-// Terminal family (docs/design/terminal.md §1.1, C1): `/feed` is the Cockpit, `/terminal`
-// the Terminal; each sub-tab is its own route, loaded with it. `/overview`
-// redirects to `/markets`.
-const Cockpit = page(() => import('./pages/cockpit/Cockpit').then((m) => ({ default: m.Cockpit })))
-const Terminal = page(() => import('./pages/terminal/Terminal').then((m) => ({ default: m.Terminal })))
+// TRADE family: `/desk` (the Desk), `/order` and `/journal`; each is its own route, loaded with it.
 const Journal = page(() => import('./pages/terminal/Journal').then((m) => ({ default: m.Journal })))
-const Theses = page(() => import('./pages/terminal/Theses').then((m) => ({ default: m.Theses })))
-const Query = page(() => import('./pages/terminal/Query').then((m) => ({ default: m.Query })))
 const Order = page(() => import('./pages/terminal/Order').then((m) => ({ default: m.Order })))
-const Watch = page(() => import('./pages/terminal/Watch').then((m) => ({ default: m.Watch })))
-// `/asset/:coin` is a drill-in of `/terminal` (DESIGN-terminal §15.4), under TerminalTabs.
-const Asset = page(() => import('./pages/terminal/Asset').then((m) => ({ default: m.Asset })))
 // MOVES (docs/design/README.md §10.13): attribution table; the triage lives in QUEUE, the landing.
 const Moves = page(() => import('./pages/moves/Moves').then((m) => ({ default: m.Moves })))
-// The older, less-visited pages: out of the entry bundle like the rest.
-const Markets = page(() => import('./pages/Markets').then((m) => ({ default: m.Markets })))
 const Branches = page(() => import('./pages/Branches').then((m) => ({ default: m.Branches })))
 const BranchDetail = page(() => import('./pages/BranchDetail').then((m) => ({ default: m.BranchDetail })))
-const Sectors = page(() => import('./pages/Sectors').then((m) => ({ default: m.Sectors })))
-const State = page(() => import('./pages/State').then((m) => ({ default: m.State })))
-const Strategies = page(() => import('./pages/Strategies').then((m) => ({ default: m.Strategies })))
-const StrategyDetail = page(() => import('./pages/StrategyDetail').then((m) => ({ default: m.StrategyDetail })))
-const Decisions = page(() => import('./pages/Decisions').then((m) => ({ default: m.Decisions })))
-const DecisionDetail = page(() => import('./pages/DecisionDetail').then((m) => ({ default: m.DecisionDetail })))
-const Governor = page(() => import('./pages/Governor').then((m) => ({ default: m.Governor })))
 const Desk = page(() => import('./pages/Desk').then((m) => ({ default: m.Desk })))
 const TOP_PAGES = [
   { path: '/board', Page: Board },
-  { path: '/feed', Page: Cockpit },
-  { path: '/terminal', Page: Terminal },
   { path: '/journal', Page: Journal },
-  { path: '/theses', Page: Theses },
-  { path: '/query', Page: Query },
   { path: '/order', Page: Order },
-  { path: '/watch', Page: Watch },
-  { path: '/asset/:coin', Page: Asset },
 ]
 
 // Router — docs/SPEC.md route map. All routes except /login render inside
@@ -95,6 +68,38 @@ function CoinRedirect() {
   const { coin = '' } = useParams()
   const tf = new URLSearchParams(useLocation().search).get('tf')
   return <Navigate to={`/coin/${encodeURIComponent(coin)}?chart=price${tf ? `&tf=${encodeURIComponent(tf)}` : ''}`} replace />
+}
+
+// Screens folded away (docs/TASKS.md): each path lands on the surface that now answers its question. The
+// parameterised ones (`/asset/:coin`, `/cycles/:coin` → `/coin/:coin`, `/feed` → coin page or queue) are routes below.
+export const RETIRED_ROUTES: Record<string, string> = {
+  '/terminal': '/queue',
+  '/watch': '/queue',
+  '/theses': '/queue',
+  '/query': '/queue',
+  '/overview': '/moves',
+  '/markets': '/moves',
+  '/sectors': '/moves',
+  '/state': '/moves',
+  '/cycles': '/moves',
+  '/strategies': '/desk',
+  '/strategies/:id': '/desk',
+  '/decisions': '/desk',
+  '/decisions/:id': '/desk',
+  '/governor': '/desk',
+  '/lab/pulse': '/lab/catalogue',
+}
+
+// `/asset/:coin` and `/cycles/:coin` live on the coin page now.
+function CoinPageRedirect() {
+  const { coin = '' } = useParams()
+  return <Navigate to={`/coin/${encodeURIComponent(coin)}`} replace />
+}
+
+// The Cockpit feed (`/feed?id=…&coin=…`) is gone: a link that names a coin lands on its page, any other on the queue.
+function FeedRedirect() {
+  const coin = new URLSearchParams(useLocation().search).get('coin')
+  return <Navigate to={coin ? `/coin/${encodeURIComponent(coin)}` : '/queue'} replace />
 }
 
 function Root() {
@@ -169,7 +174,12 @@ export default function App() {
             }
           />
         ))}
-        <Route path="/overview" element={<Navigate to="/markets" replace />} />
+        <Route path="/feed" element={<FeedRedirect />} />
+        <Route path="/asset/:coin" element={<CoinPageRedirect />} />
+        <Route path="/cycles/:coin" element={<CoinPageRedirect />} />
+        {Object.entries(RETIRED_ROUTES).map(([from, to]) => (
+          <Route key={from} path={from} element={<Navigate to={to} replace />} />
+        ))}
         <Route path="/vector" element={<Navigate to="/htf" replace />} />
         <Route
           path="/branches"
@@ -188,34 +198,10 @@ export default function App() {
           }
         />
         <Route
-          path="/sectors"
-          element={
-            <MarketLayout>
-              <Sectors />
-            </MarketLayout>
-          }
-        />
-        <Route
-          path="/state"
-          element={
-            <MarketLayout>
-              <State />
-            </MarketLayout>
-          }
-        />
-        <Route
           path="/moves"
           element={
             <MarketLayout>
               <Moves />
-            </MarketLayout>
-          }
-        />
-        <Route
-          path="/markets"
-          element={
-            <MarketLayout>
-              <Markets />
             </MarketLayout>
           }
         />
@@ -236,63 +222,12 @@ export default function App() {
             </MarketLayout>
           }
         />
-        {['/cycles', '/cycles/:coin'].map((path) => (
-          <Route
-            key={path}
-            path={path}
-            element={
-              <MarketLayout>
-                <Cycles />
-              </MarketLayout>
-            }
-          />
-        ))}
         <Route
           path="/htf"
           element={
             <MarketLayout>
               <Vector />
             </MarketLayout>
-          }
-        />
-        <Route
-          path="/strategies"
-          element={
-            <Shell>
-              <Strategies />
-            </Shell>
-          }
-        />
-        <Route
-          path="/strategies/:id"
-          element={
-            <Shell>
-              <StrategyDetail />
-            </Shell>
-          }
-        />
-        <Route
-          path="/decisions"
-          element={
-            <Shell>
-              <Decisions />
-            </Shell>
-          }
-        />
-        <Route
-          path="/decisions/:id"
-          element={
-            <Shell>
-              <DecisionDetail />
-            </Shell>
-          }
-        />
-        <Route
-          path="/governor"
-          element={
-            <Shell>
-              <Governor />
-            </Shell>
           }
         />
         <Route
