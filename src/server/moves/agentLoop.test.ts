@@ -119,6 +119,20 @@ describe("moves-agent loop", () => {
     expect(by.stale).toMatchObject({ status: "failed", error: expect.stringContaining("never finished") });
   });
 
+  test("onRecord sees the investigated and the graded record; a hook that throws breaks neither", async () => {
+    const { store, deps } = setup();
+    await store.insertAgentRecord(record({ id: "dn", coin: "ETH", createdAt: iso(T0 - 25 * H), direction: null, falsifier: null }));
+    const seen: string[] = [];
+    const onRecord = async (r: { id: string; coin: string; status: string }) => {
+      seen.push(`${r.coin}:${r.status}`);
+      throw new Error("ledger down");
+    };
+    const loop = createAgentLoop({ ...deps, agent: { ...deps.agent, onRecord } });
+    await loop.tick();
+    expect(seen.sort()).toEqual(["ETH:graded", "SOL:open"]);
+    expect((await store.listAgentRecords({ limit: 5 })).map((r) => [r.coin, r.status]).sort()).toEqual([["ETH", "graded"], ["SOL", "open"]]);
+  });
+
   test("lastCloseBefore takes the last full hour before the horizon", () => {
     const bars = [0, 1, 2].map((i) => ({ t: T0 + i * H, h: 1, l: 1, c: i + 1 }));
     expect(lastCloseBefore(bars, T0 + 2 * H + 30 * 60_000)).toBe(2);

@@ -2,7 +2,7 @@ import type { AgentRecord } from "../../shared/agentRecords.js";
 import type { Candle } from "../../shared/types.js";
 import type { LoopDef } from "../platform/runtime.js";
 import type { PlatformStore, TriageScan } from "../platform/store.js";
-import { agentBlockedReason, investigate, isInFlight, INFLIGHT_STALE_MS, type AgentDeps } from "./agent.js";
+import { agentBlockedReason, emitRecord, investigate, isInFlight, INFLIGHT_STALE_MS, type AgentDeps } from "./agent.js";
 import { dueAt, gradeRecord, type Bar } from "./agentGrade.js";
 import type { MovesService } from "./service.js";
 import { staleRunReason } from "./stored.js";
@@ -155,7 +155,11 @@ export function createAgentLoop(deps: AgentLoopDeps) {
         const due = dueAt(r);
         if (r.direction === null) {
           const p = gradeRecord(r, { now: tMs, bars: [], btcBars: [], horizonPx: null, horizonBtcPx: null });
-          if (p && (await store.updateAgentRecord(r.id, p, "open"))) closed++;
+          const u = p && (await store.updateAgentRecord(r.id, p, "open"));
+          if (u) {
+            closed++;
+            await emitRecord(deps.agent, u);
+          }
           continue;
         }
         const isDue = tMs >= due;
@@ -173,7 +177,11 @@ export function createAgentLoop(deps: AgentLoopDeps) {
         }
         const p = gradeRecord(r, { now: tMs, bars, btcBars, horizonPx, horizonBtcPx });
         if (p) {
-          if (await store.updateAgentRecord(r.id, p, "open")) closed++;
+          const u = await store.updateAgentRecord(r.id, p, "open");
+          if (u) {
+            closed++;
+            await emitRecord(deps.agent, u);
+          }
           checked.delete(r.id);
         } else checked.set(r.id, closedHour);
       } catch (err) {

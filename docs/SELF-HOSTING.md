@@ -16,7 +16,7 @@ Plain `docker compose` on any other VPS does the same job (section 6).
 The 15-minute jobs keep their minutes:
 
 - **Done by worker loops already in `scripts/server.ts`:** platform tick (scanner, outcomes, prune), moves, moves agent, novelty, desk tick. These run more often than the old schedule.
-- **Done by the new `cron` loop (`src/server/platform/cronLoop.ts`, on with `CRON_IN_PROCESS=1`):** collect :00/:15/:30/:45, backfill :02/:17/:32/:47, extremes :08/:23/:38/:53, intel ingest :12/:27/:42/:57, intel brief :14, lab collect :26, intel graph :29, intel watch :44 (all UTC). It calls the same routes with the same `CRON_TOKEN`, inside the process, one job at a time. `cronLoop.test.ts` fails if this list drifts from `schedule.sql`.
+- **Done by the new `cron` loop (`src/server/platform/cronLoop.ts`, on with `CRON_IN_PROCESS=1`):** collect :00/:15/:30/:45, backfill :02/:17/:32/:47, extremes :08/:23/:38/:53, intel ingest :12/:27/:42/:57, thesis recheck :13/:28/:43/:58, intel brief :14, lab collect :26, intel graph :29, intel watch :44 (all UTC). It calls the same routes with the same `CRON_TOKEN`, inside the process, one job at a time. `cronLoop.test.ts` fails if this list drifts from `schedule.sql`.
 - `hypertrade-cleanup` (pruning pg_cron's own run log) has nothing to prune once pg_cron is off.
 
 A failed job shows as the `cron` loop's error in `/api/health` (signed in) and in the container log as `[cron] <job> <status>`.
