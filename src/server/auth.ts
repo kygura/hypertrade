@@ -115,12 +115,12 @@ export const requireCronToken: MiddlewareHandler = async (c, next) => {
 const LAB_PATH = /^\/(lab|mcp)(\/|$)|^\/research\/study$/;
 
 /**
- * `/metrics`, `/sectors`, `/marketstate`, `/intel`, `/platform`, `/research`, `/radar`, `/queue`, `/moves`, `/extremes` and their
+ * `/metrics`, `/sectors`, `/marketstate`, `/intel`, `/platform`, `/research`, `/radar`, `/queue`, `/moves`, `/extremes`, `/thesis` and their
  * subpaths — not `/metricsx`. The bearer only opens them on GET, so the routine can read;
  * every write under these paths (Intel's positions, orders, watches, dismissals, investigations…) still
  * needs the session cookie.
  */
-const READ_PATH = /^\/(metrics|sectors|marketstate|intel|platform|research|radar|queue|moves|extremes)(\/|$)/;
+const READ_PATH = /^\/(metrics|sectors|marketstate|intel|platform|research|radar|queue|moves|extremes|thesis)(\/|$)/;
 
 /**
  * The one write the bearer opens: POST /moves/:coin/proposal, where the owner's scheduled routine lands an
@@ -130,6 +130,9 @@ const PROPOSAL_PATH = /^\/moves\/[^/]+\/proposal$/;
 
 /** The extremes research session's verdict (routes/extremes.ts): code checks the kill level against the live mark and stores it; nothing approves or orders. */
 const VERDICT_PATH = /^\/extremes\/verdict$/;
+
+/** The research routine's thesis revision (routes/thesis.ts): author is stamped agent, web sources unobserved; closing a thesis stays operator-only. */
+const REVISE_PATH = /^\/thesis\/(asset|theme)\/[^/]+\/revise$/;
 
 /**
  * Bearer token for the lab surfaces and the read-only paths above (docs/LAB.md
@@ -216,7 +219,7 @@ export const requireAuth: MiddlewareHandler = async (c, next) => {
     return c.json({ error: "unauthorized" }, 401);
   }
 
-  if (c.req.method === "POST" && (PROPOSAL_PATH.test(path) || VERDICT_PATH.test(path))) {
+  if (c.req.method === "POST" && (PROPOSAL_PATH.test(path) || VERDICT_PATH.test(path) || REVISE_PATH.test(path))) {
     if (labBearerValid(c) || hasSession(c)) return next();
     return c.json({ error: "unauthorized" }, 401);
   }

@@ -13,6 +13,7 @@ import { cronMovesRoutes } from "../src/server/routes/cronMoves.js";
 import { cronPlatformRoutes } from "../src/server/routes/cronPlatform.js";
 import { cronExtremesRoutes, extremesRoutes } from "../src/server/routes/extremes.js";
 import { cronSeedRoutes } from "../src/server/routes/cronSeed.js";
+import { cronThesisRoutes } from "../src/server/routes/cronThesis.js";
 import { cyclesRoutes } from "../src/server/routes/cycles.js";
 import { createDeskRoutes } from "../src/server/routes/desk.js";
 import { engineRoutes } from "../src/server/routes/engine.js";
@@ -28,6 +29,7 @@ import { defaultQueueDeps, queueRoutes } from "../src/server/routes/queue.js";
 import { defaultResearchDeps, radarRoutes, researchRoutes } from "../src/server/routes/research.js";
 import { routinesRoutes } from "../src/server/routes/routines.js";
 import { sectorsRoutes } from "../src/server/routes/sectors.js";
+import { thesisRoutes } from "../src/server/routes/thesis.js";
 import { vectorRoutes } from "../src/server/routes/vector.js";
 
 // Vercel still exits the process on an unhandled rejection; this only adds
@@ -73,6 +75,7 @@ app.route("/cron", cronPlatformRoutes());
 app.route("/cron", cronMovesRoutes());
 app.route("/cron", cronExtremesRoutes());
 app.route("/cron", cronSeedRoutes());
+app.route("/cron", cronThesisRoutes());
 app.route("/cycles", cyclesRoutes);
 app.route("/vector", vectorRoutes);
 // Intel is injected here: routes/desk.ts importing intel/index.ts would cycle (intel/index → desk).
@@ -93,6 +96,7 @@ app.route("/radar", radarRoutes());
 app.route("/research", researchRoutes(defaultResearchDeps()));
 app.route("/routines", routinesRoutes);
 app.route("/sectors", sectorsRoutes);
+app.route("/thesis", thesisRoutes());
 
 // Vercel's Node runtime calls a default export as `(req, res)` and ignores a
 // returned Response, so a default-exported fetch handler never answers. Named
