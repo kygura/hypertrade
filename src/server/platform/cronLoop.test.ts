@@ -1,36 +1,21 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { CRON_JOBS } from "../cron/jobs";
 import { COVERED_BY_LOOPS, IN_PROCESS_JOBS, createCronLoop } from "./cronLoop";
 
-// The in-process cron is a second path for the jobs in db/cron/schedule.sql, so it keeps parity with it: every HTTP
-// job there is either run here at the same minutes and path, or done by a worker loop in scripts/server.ts.
+// The in-process cron is one adapter of the job manifest (src/server/cron/jobs.ts; its test checks schedule.sql and
+// vercel.json): every manifest job is either run here or done by a worker loop in scripts/server.ts, never both.
 
-const sql = readFileSync(fileURLToPath(new URL("../../../db/cron/schedule.sql", import.meta.url)), "utf8").replace(/--[^\n]*/g, "");
-const rows = [...sql.matchAll(/\(\s*'(hypertrade-[^']*)'\s*,\s*'([^']*)'\s*,\s*'(\/api\/[^']*)'\s*,\s*'([^']*)'\s*\)/g)].map(
-  ([, name, expr, path, sw]) => ({ name, expr, path, sw }),
-);
-
-describe("in-process cron vs db/cron/schedule.sql", () => {
-  test("every HTTP job is run in process or covered by a worker loop, not both", () => {
-    expect(rows.length).toBeGreaterThanOrEqual(10);
+describe("in-process cron vs the job manifest", () => {
+  test("every job is run in process or covered by a worker loop, not both", () => {
+    expect(CRON_JOBS.length).toBeGreaterThanOrEqual(10);
     const inProcess = new Set(IN_PROCESS_JOBS.map((j) => j.name));
-    for (const r of rows) {
-      const where = [inProcess.has(r.name) && "cron", COVERED_BY_LOOPS.includes(r.name) && "loops"].filter(Boolean);
-      expect({ job: r.name, where }).toEqual({ job: r.name, where: [where[0] ?? "nowhere"] });
+    for (const j of CRON_JOBS) {
+      const where = [inProcess.has(j.name) && "cron", COVERED_BY_LOOPS.includes(j.name) && "loops"].filter(Boolean);
+      expect({ job: j.name, where }).toEqual({ job: j.name, where: [where[0] ?? "nowhere"] });
     }
-    const names = new Set(rows.map((r) => r.name));
-    for (const n of [...inProcess, ...COVERED_BY_LOOPS]) expect({ job: n, inSchedule: names.has(n) }).toEqual({ job: n, inSchedule: true });
-  });
-
-  test("same minutes, path and intel switch", () => {
-    for (const j of IN_PROCESS_JOBS) {
-      const r = rows.find((x) => x.name === j.name)!;
-      const [min, ...rest] = r.expr.trim().split(/\s+/);
-      expect({ job: j.name, rest: rest.join(" ") }).toEqual({ job: j.name, rest: "* * * *" });
-      expect({ job: j.name, minutes: min.split(",").map(Number) }).toEqual({ job: j.name, minutes: [...j.minutes] });
-      expect({ job: j.name, path: j.path, intel: Boolean(j.intel) }).toEqual({ job: j.name, path: r.path, intel: r.sw === "intel" });
-    }
+    expect(IN_PROCESS_JOBS.map((j) => j.name).sort()).toEqual(
+      ["collect", "backfill", "seed-snapshots", "extremes", "intel-ingest", "thesis-recheck", "intel-brief", "lab-collect", "intel-graph", "intel-watch"].map((n) => `hypertrade-${n}`).sort(),
+    );
   });
 });
 

@@ -7,7 +7,7 @@ Surfaces: the attention queue (`/queue`, the landing: what deserves a look today
 ## Status
 
 - **Live in the repo (master):** the platform backend in `src/server/platform/` (scanner, crawler, liquidation map, outcomes, alerts loops) on one Bun process, the cockpit UI, `/api/platform/*`, and the routine pipeline (`bun run routine`: board scan, tripwires, setups ledger, daily brief; Opus 5.5 by default, Kimi as fallback).
-- **Hosting:** free tier first. Vercel serves the UI and API, the Supabase database schedules the jobs (pg_cron POSTs the cron endpoints every 15 minutes; § Scheduling), and the Claude routine commits research. The platform tick every 15 minutes gives the intraday setups' features their one ring point per 15 min. The always-on Railway worker below is the upgrade path for what a 15-minute tick cannot give: live positions and the liquidation map. Order approval does not need it: the freshness gate takes the mid from Hyperliquid's API on demand. `bun run signals:replay` replays the setups over HL 15-min candles instead (docs/RESEARCH.md S5). History in `docs/TASKS.md`.
+- **Hosting:** free tier first. Vercel serves the UI and API, any Postgres holds the data, and a scheduler calls the cron endpoints every 15 minutes (pg_cron where the database has it, else any HTTP pinger on `/api/cron/run-due`; § Scheduling), and the Claude routine commits research. The platform tick every 15 minutes gives the intraday setups' features their one ring point per 15 min. The always-on Railway worker below is the upgrade path for what a 15-minute tick cannot give: live positions and the liquidation map. Order approval does not need it: the freshness gate takes the mid from Hyperliquid's API on demand. `bun run signals:replay` replays the setups over HL 15-min candles instead (docs/RESEARCH.md S5). History in `docs/TASKS.md`.
 - **Terminal client:** `tui/` is a separate Ink package (`bun run tui`) with its own `README.md`, `SPEC.md`, `DESIGN.md` and `TASKS.md`.
 
 ## Setup
@@ -63,7 +63,9 @@ Confirmations: a plain click for reversible actions; a dialog for anything that 
 
 ## Deployment
 
-The database is Supabase Postgres. The app has run on Vercel (static UI, serverless API, crons in `vercel.json`); the upgrade path is the single always-on Railway service below. Set environment variables from `.env.example` in whichever host is active.
+The database is any Postgres behind `DATABASE_URL` (`DATABASE_POSTGRES_URL` and `POSTGRES_URL` are read too); nothing in the app or the migrations needs Supabase, and without a URL the app runs on the in-memory store. The app has run on Vercel (static UI, serverless API); the upgrade path is the single always-on Railway service below. Set environment variables from `.env.example` in whichever host is active.
+
+On Vercel, functions run in `fra1` (Frankfurt, `regions` in `vercel.json`), next to the production database; move both together. The production build runs `bun run db:migrate` and `bun run db:schedule` only when a database URL is set (`db/has-url.ts`, the same lookup as the app); without one it prints one loud `[migrate] !!! NO DATABASE URL` line and builds anyway. With a URL a failed migration fails the build; `db:schedule` never does.
 
 **Platform tick over HTTP.** Without the always-on server, schedule `POST /api/cron/platform-tick` every 10–15 minutes (header `x-cron-token: $CRON_TOKEN`, or `Authorization: Bearer $CRON_SECRET`). One call runs the scanner, outcomes and prune under a lease and answers within 240 s with JSON counts; the novelty pass is not part of it. Needs `DATABASE_URL` (503 without it).
 
@@ -71,7 +73,19 @@ The database is Supabase Postgres. The app has run on Vercel (static UI, serverl
 
 ### Scheduling
 
-The jobs run from the Supabase database, not GitHub Actions: pg_cron fires, pg_net POSTs the cron endpoints on the Vercel API with `x-cron-token`. `db/cron/schedule.sql` is the whole schedule (not a migration: `db:migrate` never runs it). `collect.yml` and `platform-tick.yml` keep only `workflow_dispatch`, as a manual fallback.
+Every scheduled job is one entry of the manifest `src/server/cron/jobs.ts` (path, method, cron expression in UTC, switch, lease notes). Three schedulers read it; run exactly one, or the jobs are called twice. `bun test src/server/cron` fails if `db/cron/schedule.sql`, the in-process list or the `vercel.json` backstops drift from it.
+
+| Scheduler | Where | Needs |
+| --- | --- | --- |
+| In process | the always-on server (`bun start`, docs/SELF-HOSTING.md) | `CRON_IN_PROCESS=1`, `CRON_TOKEN`; `INTEL_ENABLED=false` drops the intel jobs |
+| pg_cron | a Postgres with `pg_cron` (in `shared_preload_libraries`), `pg_net` and Vault (`supabase_vault`), e.g. Supabase; below | app env `APP_URL`, `CRON_TOKEN` at build time (`db:schedule`). On any other Postgres `db:schedule` prints `[schedule] not applied: this Postgres has no …` and does nothing |
+| Any HTTP pinger | `.github/workflows/cron.yml` (every 15 min, shipped), or Crontap, cron-job.org, a systemd timer | one URL, one header: `POST $APP_URL/api/cron/run-due` with `x-cron-token: $CRON_TOKEN`. The workflow needs repository variable `APP_URL` and secret `CRON_TOKEN`; with either unset it prints a notice and exits 0 |
+
+`POST /api/cron/run-due` (`?window=` minutes, default 20, 1–60) takes the jobs due in the last `window` minutes (`INTEL_ENABLED=false` / `DESK_ENABLED=false` switch theirs off), claims each job's slot with a run lease (`sync_state` `_cron`/<job>, held until the job's next minute; in process memory without a database) and POSTs the job's own route on `APP_URL` (else the request's origin) with the caller's token, oldest slot first, waiting up to 5 s for each answer before leaving it running in its own request, as pg_net does. A retried or overlapping ping finds the claims held and skips; a send that fails gives its claim back. It answers `{ok, at, windowMin, jobs: [{name, path, slot, outcome}]}` with `outcome` an HTTP status, `running`, `skipped` or `failed`, and 500 when a send failed or a job answered 5xx. A pinger every minute sends each job at its own minute; every 15 minutes, the quarter's jobs leave a few seconds apart, so they share the instance's DB pool more than under pg_cron. GitHub may delay or drop scheduled runs. Collect's spill replay is pg_cron-only.
+
+### pg_cron (Supabase)
+
+pg_cron fires, pg_net POSTs the cron endpoints on the Vercel API with `x-cron-token`. `db/cron/schedule.sql` is that adapter (not a migration: `db:migrate` never runs it). `collect.yml` and `platform-tick.yml` keep only `workflow_dispatch`, as a manual fallback.
 
 | Job | Minutes (UTC) | Endpoint |
 | --- | --- | --- |
@@ -89,7 +103,7 @@ The jobs run from the Supabase database, not GitHub Actions: pg_cron fires, pg_n
 
 Every HTTP job has its own minute. pg_net sends the requests queued together side by side and waits for the whole batch before it takes the next, so jobs on different minutes run one after another and never share the Vercel instance's DB pool. The request timeout is 310 s, past Vercel's 300 s limit, so the real answer (or Vercel's 504) is recorded. `bun test src/server/routes/cronSchedule.test.ts` fails if a scheduled path is not a mounted cron route, a name repeats, an expression does not parse or two jobs share a minute.
 
-On Vercel the production build applies it: after the migrations it runs `bun run db:schedule` (`db/cron/apply.ts`), which sets the two Vault secrets from `APP_URL` and `CRON_TOKEN` and runs `db/cron/schedule.sql`. Without either variable it does nothing and says so in the build log; a failure is logged and does not fail the build. So a new database, a rotated `CRON_TOKEN` or an edited schedule needs only a redeploy.
+On Vercel the production build applies it: after the migrations it runs `bun run db:schedule` (`db/cron/apply.ts`), which checks that the database has pg_cron, pg_net and Vault (else it says which is missing and does nothing), sets the two Vault secrets from `APP_URL` and `CRON_TOKEN` and runs `db/cron/schedule.sql`. Without either variable it does nothing and says so in the build log; a failure is logged and does not fail the build. So a new database, a rotated `CRON_TOKEN` or an edited schedule needs only a redeploy.
 
 By hand, as `postgres` in the Supabase SQL editor:
 

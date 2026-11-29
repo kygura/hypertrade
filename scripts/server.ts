@@ -8,7 +8,7 @@
 //   DATABASE_URL                      Postgres; unset = in-memory store, no desk loops
 //   MIGRATE_ON_BOOT                   1 = apply db/migrations before starting (needs DATABASE_URL)
 //   WORKER_LOOPS                      all (default) | off | comma list of loop names
-//   CRON_IN_PROCESS                   1 = run the pg_cron HTTP jobs the loops do not cover in this process (`cron` loop;
+//   CRON_IN_PROCESS                   1 = run the manifest HTTP jobs the loops do not cover in this process (`cron` loop;
 //                                     needs CRON_TOKEN; INTEL_ENABLED=false leaves out the intel jobs). docs/SELF-HOSTING.md
 //   DB_POOL_MAX                       postgres.js pool size (1; use ~5 here)
 //   APP_URL / DESK_APP_URL            link in Telegram alerts
@@ -206,7 +206,7 @@ async function boot() {
     // Daily inputs live in Postgres (candles, funding, observations): no database, no novelty loop. A beat stops starting
     // coins at its deadline, inside its lease, and the next beat (or POST /api/cron/novelty) resumes from stored progress.
     ...(dbUrl ? [noveltyDef(createNoveltyLoop({ store, notify: alerts.novel, nearMiss: scanner.nearMiss }))] : []),
-    // The Supabase pg_cron HTTP jobs the loops above do not cover (collect, backfill, extremes, lab, intel), in process.
+    // The manifest jobs (src/server/cron/jobs.ts) the loops above do not cover (collect, backfill, extremes, lab, intel), in process.
     ...(process.env.CRON_IN_PROCESS === "1"
       ? [createCronLoop({ fetch: app.fetch, token: process.env.CRON_TOKEN?.trim() ?? "", intel: process.env.INTEL_ENABLED?.trim() !== "false" }).def]
       : []),

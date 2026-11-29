@@ -1,7 +1,9 @@
--- db/cron/schedule.sql: the job schedule, run inside the project's Supabase Postgres.
+-- db/cron/schedule.sql: the pg_cron adapter of the job manifest (src/server/cron/jobs.ts), run inside a Postgres
+-- that has pg_cron, pg_net and Vault (supabase_vault), as Supabase does. The job list below must say what the manifest
+-- says (src/server/cron/jobs.test.ts fails otherwise); without those extensions use another scheduler (README "Scheduling").
 --
 -- Deployment-specific scheduling, not schema: this directory is NOT under db/migrations and
--- `bun run db:migrate` never runs it. Apply it by hand (Supabase SQL editor, or psql as
+-- `bun run db:migrate` never runs it. Apply it with `bun run db:schedule` or by hand (SQL editor, or psql as
 -- `postgres`) whenever it changes; it is idempotent, so re-running it is the update path.
 -- README.md "Scheduling" has the steps; db/cron/unschedule.sql turns everything off.
 --

@@ -1,0 +1,35 @@
+name: Cron
+
+# Provider-neutral scheduler (README "Scheduling"): every 15 minutes, one POST to /api/cron/run-due, which sends each
+# job of the manifest (src/server/cron/jobs.ts) due in the last 20 minutes to its own route, once per slot (leased).
+# Needs the repository variable APP_URL (the deployed origin, e.g. https://hypertrade.vercel.app) and the secret
+# CRON_TOKEN (the app's CRON_TOKEN). Without either it prints a notice and exits 0. Set APP_URL only where pg_cron
+# (db/cron/schedule.sql) and CRON_IN_PROCESS=1 are off, or the jobs are called twice. GitHub may delay or drop a
+# scheduled run; a pinger that calls the same URL every minute (Crontap, cron-job.org, a systemd timer) is tighter.
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: cron-run-due
+  cancel-in-progress: false
+
+jobs:
+  run-due:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: POST /api/cron/run-due
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          CRON_TOKEN: ${{ secrets.CRON_TOKEN }}
+        run: |
+          if [ -z "$APP_URL" ] || [ -z "$CRON_TOKEN" ]; then
+            echo "::notice::Repository variable APP_URL or secret CRON_TOKEN is not set; skipping the run-due ping."
+            exit 0
+          fi
+          curl -sS --fail-with-body --max-time 240 --retry 2 --retry-all-errors \
+            -X POST -H "x-cron-token: $CRON_TOKEN" -H "content-type: application/json" -d '{}' \
+            "${APP_URL%/}/api/cron/run-due"

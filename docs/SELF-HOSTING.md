@@ -1,7 +1,7 @@
 # Self-hosting: Hetzner + Coolify (or any VPS)
 
 Hypertrade off Vercel, on one always-on container: the API, the built UI, the worker loops and the 15-minute jobs,
-all in `scripts/server.ts`. The database stays on Supabase. Nothing in the code path depends on the host: the
+all in `scripts/server.ts`. The database is any Postgres behind `DATABASE_URL` (today Supabase). Nothing in the code path depends on the host: the
 container reads its config from environment variables, and Coolify is only the thing that builds and restarts it.
 Plain `docker compose` on any other VPS does the same job (section 6).
 
@@ -9,17 +9,25 @@ Plain `docker compose` on any other VPS does the same job (section 6).
 
 | Before (Vercel) | After (one container) |
 | --- | --- |
-| Supabase pg_cron POSTs 13 endpoints on the Vercel API (`db/cron/schedule.sql`) | The container runs them itself (below); the Supabase schedule is turned off |
+| A scheduler POSTs the manifest's jobs (`src/server/cron/jobs.ts`) on the Vercel API: pg_cron (`db/cron/schedule.sql`) or an HTTP pinger on `/api/cron/run-due` (`.github/workflows/cron.yml`) | The container runs them itself (below); the other scheduler is turned off |
 | Each call is a serverless invocation, billed in Active CPU | One process, flat monthly price |
 | No worker loops (scanner, crawler, liqmap, WebSocket, desk, Telegram) | All loops run continuously |
 
 The 15-minute jobs keep their minutes:
 
 - **Done by worker loops already in `scripts/server.ts`:** platform tick (scanner, outcomes, prune), moves, moves agent, novelty, desk tick. These run more often than the old schedule.
-- **Done by the new `cron` loop (`src/server/platform/cronLoop.ts`, on with `CRON_IN_PROCESS=1`):** collect :00/:15/:30/:45, backfill :02/:17/:32/:47, extremes :08/:23/:38/:53, intel ingest :12/:27/:42/:57, thesis recheck :13/:28/:43/:58, intel brief :14, lab collect :26, intel graph :29, intel watch :44 (all UTC). It calls the same routes with the same `CRON_TOKEN`, inside the process, one job at a time. `cronLoop.test.ts` fails if this list drifts from `schedule.sql`.
+- **Done by the new `cron` loop (`src/server/platform/cronLoop.ts`, on with `CRON_IN_PROCESS=1`):** collect :00/:15/:30/:45, backfill :02/:17/:32/:47, extremes :08/:23/:38/:53, intel ingest :12/:27/:42/:57, thesis recheck :13/:28/:43/:58, intel brief :14, lab collect :26, intel graph :29, intel watch :44 (all UTC). It calls the same routes with the same `CRON_TOKEN`, inside the process, one job at a time. Both lists come from the manifest `src/server/cron/jobs.ts` (each job's `loop` field); `bun test src/server/cron src/server/platform/cronLoop.test.ts` fails if they or `schedule.sql` drift.
 - `hypertrade-cleanup` (pruning pg_cron's own run log) has nothing to prune once pg_cron is off.
 
 A failed job shows as the `cron` loop's error in `/api/health` (signed in) and in the container log as `[cron] <job> <status>`.
+
+The three schedulers, one at a time (README "Scheduling" has the details):
+
+| Scheduler | Secrets |
+| --- | --- |
+| In process (this container) | `CRON_IN_PROCESS=1`, `CRON_TOKEN` |
+| pg_cron, where the Postgres has `pg_cron`, `pg_net` and Vault (Supabase) | app `APP_URL` and `CRON_TOKEN` when `bun run db:schedule` runs; it skips with one line on any other Postgres |
+| Any HTTP pinger: `POST <origin>/api/cron/run-due` with header `x-cron-token` | GitHub Actions (`.github/workflows/cron.yml`, shipped): repository variable `APP_URL`, secret `CRON_TOKEN`; any other pinger: the same URL and header |
 
 ## 2. Server (Hetzner Cloud)
 
@@ -52,9 +60,9 @@ Copy the values from the Vercel project (Settings > Environment Variables, or `v
 
 **Required**
 
-- `DATABASE_URL`: Supabase **transaction pooler** URL (port 6543). If the restricted `hypertrade_app` role is set up (README, Railway step 3), use that user.
+- `DATABASE_URL`: any Postgres URL; on Supabase the **transaction pooler** URL (port 6543). If the restricted `hypertrade_app` role is set up (README, Railway step 3), use that user.
 - `APP_PASSWORD`, `SESSION_SECRET`
-- `CRON_TOKEN`: the same value Supabase Vault holds as `hypertrade_cron_token`.
+- `CRON_TOKEN`: the app's existing token (with pg_cron, the value Vault holds as `hypertrade_cron_token`).
 - `APP_URL`: the new public origin, no trailing slash.
 - `CRON_IN_PROCESS=1`
 - `DB_POOL_MAX=4`
@@ -76,8 +84,8 @@ Do these in order, with Vercel left as it is.
 
 1. Deploy on Coolify (section 3) and wait for one quarter hour.
 2. Check: `curl -sS https://<new origin>/api/health`. Expect `"ok":true`, every `loops` entry `ok`, `cron` among them. Signed in, `store` is `pg` and `ws.state` is `open`. The container log shows `[cron] ... 200` lines.
-3. Supabase SQL editor, as `postgres`: run `db/cron/unschedule.sql`. From now on only the container calls the jobs. (Until this step both call the same jobs at the same minutes, so keep the gap short.)
-4. Point Vault at the new origin anyway, so a rollback is one script: `select vault.update_secret((select id from vault.secrets where name = 'hypertrade_app_url'), 'https://<new origin>');`
+3. Turn the old scheduler off. pg_cron: run `db/cron/unschedule.sql` in the SQL editor as `postgres`. HTTP pinger: delete the repository variable `APP_URL` (`.github/workflows/cron.yml` then exits 0) or pause the external pinger. From now on only the container calls the jobs. (Until this step both call the same jobs, so keep the gap short.)
+4. With pg_cron, point Vault at the new origin anyway, so a rollback is one script: `select vault.update_secret((select id from vault.secrets where name = 'hypertrade_app_url'), 'https://<new origin>');`
 5. GitHub repo secret `APP_URL` = the new origin (the manual fallback workflows in `collect.yml` and `platform-tick.yml` use it).
 6. DNS: an `A` record for your hostname to the server's IPv4 (and `AAAA` to its IPv6), TTL 300 while you switch. Coolify/Traefik requests the certificate once the record resolves.
 7. Bookmarks and links: Telegram review links follow `APP_URL` from the next alert on.
@@ -85,6 +93,8 @@ Do these in order, with Vercel left as it is.
 The Vercel deployment stays paused; nothing needs changing there.
 
 ## 6. Rollback
+
+Back to a serverless host with the HTTP pinger: set the repository variable `APP_URL` to that host's origin (`.github/workflows/cron.yml` starts pinging `/api/cron/run-due`), then step 3 below.
 
 Back to Supabase pg_cron calling a host:
 

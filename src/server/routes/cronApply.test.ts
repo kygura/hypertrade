@@ -2,11 +2,21 @@ import { describe, expect, test } from "bun:test";
 import type { Db } from "../platform/store-pg.js";
 import { applySchedule } from "../../../db/cron/apply.js";
 
-/** A Db that records what ran; `existing` are the Vault secret names already stored. */
-function fake(existing: string[] = []) {
+const SUPABASE = { extensions: ["pg_cron", "pg_net", "supabase_vault"], preload: "pg_stat_statements, pg_cron, pg_net" as string | Error };
+
+/** A Db that records what ran; `existing` are the Vault secret names already stored, `pg` what the server offers. */
+function fake(existing: string[] = [], pg = SUPABASE) {
   const calls: Array<[string, unknown[]?]> = [];
   const db: Db = {
-    query: async (text, params) => (calls.push([text, params]), (text.startsWith("select id from vault.secrets") && existing.includes(String(params![0])) ? [{ id: "00000000-0000-4000-8000-000000000001" }] : []) as never),
+    query: async (text, params) => {
+      if (text.includes("pg_available_extensions")) return pg.extensions.map((name) => ({ name })) as never;
+      if (text.includes("shared_preload_libraries")) {
+        if (pg.preload instanceof Error) throw pg.preload;
+        return [{ libs: pg.preload }] as never;
+      }
+      calls.push([text, params]);
+      return (text.startsWith("select id from vault.secrets") && existing.includes(String(params![0])) ? [{ id: "00000000-0000-4000-8000-000000000001" }] : []) as never;
+    },
     exec: async (text) => void calls.push([text]),
     tx: async (fn) => fn(db),
   };
@@ -34,6 +44,24 @@ describe("applySchedule", () => {
     expect(calls[2]![1]).toEqual(["https://app.example", "hypertrade_app_url"]);
     expect(calls[4]![1]).toEqual(["tok-secret", "hypertrade_cron_token"]);
     expect(calls.some(([t]) => t.includes("tok-secret"))).toBe(false);
+  });
+
+  test("on a Postgres without pg_cron, pg_net or Vault it does nothing and says which and what to use instead", async () => {
+    const plain = fake([], { extensions: [], preload: "" });
+    expect(await applySchedule(plain.db, ENV, "select 1")).toBe(
+      'this Postgres has no pg_cron, pg_net, supabase_vault; schedule with CRON_IN_PROCESS=1 or an HTTP pinger on /api/cron/run-due instead (README "Scheduling")',
+    );
+    expect(plain.calls).toEqual([]);
+    const noVault = fake([], { extensions: ["pg_cron", "pg_net"], preload: "pg_cron" });
+    expect(await applySchedule(noVault.db, ENV, "select 1")).toMatch(/^this Postgres has no supabase_vault;/);
+    const notLoaded = fake([], { extensions: SUPABASE.extensions, preload: "pg_stat_statements" });
+    expect(await applySchedule(notLoaded.db, ENV, "select 1")).toMatch(/^this Postgres has no pg_cron in shared_preload_libraries;/);
+    expect(notLoaded.calls).toEqual([]);
+  });
+
+  test("an unreadable shared_preload_libraries does not block the schedule", async () => {
+    const { db } = fake([], { ...SUPABASE, preload: new Error("permission denied") });
+    expect(await applySchedule(db, ENV, "select 1")).toBeNull();
   });
 
   test("an existing secret is updated in place (a rotated token)", async () => {
