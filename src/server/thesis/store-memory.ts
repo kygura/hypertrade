@@ -3,6 +3,7 @@ import {
   alertHealed,
   applyCheck,
   isAlertStatus,
+  byChangeNewest,
   byUpdatedNewest,
   checkWrite,
   DEFAULT_LIST_LIMIT,
@@ -14,6 +15,7 @@ import {
   ThesisStoreError,
   type ClaimCheck,
   type RevisionWrite,
+  type ThesisChange,
   type ThesisStore,
 } from "./store.js";
 
@@ -127,6 +129,29 @@ export class MemoryThesisStore implements ThesisStore {
 
   memory(subject: ThesisSubject, opts: { revisions: number; evidence: number }) {
     return readMemory(this, subject, opts);
+  }
+
+  async recentChanges(since: string) {
+    const from = Date.parse(iso(since));
+    const out: ThesisChange[] = [];
+    for (const t of this.theses.values()) {
+      if (t.status !== "invalidated" || Date.parse(t.updatedAt) < from) continue;
+      out.push({ kind: "invalidated", thesisId: t.id, subject: t.subject, at: t.updatedAt, stance: t.stance, from: null, claimId: null, check: null, value: null });
+    }
+    for (const c of this.claims) {
+      if (c.retiredRev !== null || (c.status !== "contradicted" && c.status !== "triggered")) continue;
+      // The latest flip into a break inside the window (a break healed and broken again has two).
+      const flip = this.evidence.filter((e) => e.claimId === c.id && e.kind === "tape" && e.polarity === "contradicts" && Date.parse(e.at) >= from).reduce<LedgerEvidence | null>((m, e) => (!m || Date.parse(e.at) >= Date.parse(m.at) ? e : m), null);
+      const t = this.theses.get(c.thesisId);
+      if (flip && t) out.push({ kind: c.status === "triggered" ? "triggered" : "contradicted", thesisId: t.id, subject: t.subject, at: flip.at, stance: t.stance, from: null, claimId: c.id, check: c.check, value: c.lastValue });
+    }
+    for (const r of this.revisions) {
+      if (r.author !== "agent" || r.rev < 2 || Date.parse(r.at) < from) continue;
+      const prev = this.revisions.find((x) => x.thesisId === r.thesisId && x.rev === r.rev - 1);
+      const t = this.theses.get(r.thesisId);
+      if (prev && t && prev.stance !== r.stance) out.push({ kind: "revised", thesisId: t.id, subject: t.subject, at: r.at, stance: r.stance, from: prev.stance, claimId: null, check: null, value: null });
+    }
+    return clone(out.sort(byChangeNewest));
   }
 
   async listClaims(thesisId: string, { live }: { live?: boolean } = {}) {

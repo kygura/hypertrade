@@ -43,6 +43,15 @@ describe('QueueView', () => {
     expect(out).not.toContain('aria-label="selected coin"') // no pane on a phone
   })
 
+  test('a thesis change is a row with the THESIS label and its facts, next to the existing thesis mark', () => {
+    const reason = 'invalidation triggered · BTC funding positive · observed 0.01'
+    const part = { source: 'thesis' as const, ref: 'c1', direction: 'long' as const, reason, score: 2, thesis: null, at: '2026-11-11T14:06:00.000Z', actedAt: null, href: '/coin/BTC' }
+    const out = html(props(feed(queueResponse({ items: [item('BTC', { reason, score: 2, parts: [part] })] }))))
+    expect(out).toContain('THESIS')
+    expect(out).toContain(reason)
+    expect(out).not.toMatch(/APPROVE|ORDER/)
+  })
+
   test('a stale moves list is one quiet line in the header; a fresh one adds nothing', () => {
     const fresh = html(props(feed(queueResponse())))
     expect(fresh).not.toContain('data-stale')
@@ -72,7 +81,7 @@ describe('QueueView', () => {
   })
 
   test('an unavailable source is a chip with its reason and one quiet line, not a card', () => {
-    const q = queueResponse({ sources: { moves: { state: 'unavailable', reason: 'needs the always-on server; or run `bun start`', count: 0 }, opportunity: { state: 'ok', reason: null, count: 0 }, radar: { state: 'unavailable', reason: 'sign in required', count: 0 }, novelty: { state: 'ok', reason: null, count: 0 }, rule: { state: 'ok', reason: null, count: 0 }, definition: { state: 'ok', reason: null, count: 0 } } })
+    const q = queueResponse({ sources: { thesis: { state: 'ok', reason: null, count: 0 }, moves: { state: 'unavailable', reason: 'needs the always-on server; or run `bun start`', count: 0 }, opportunity: { state: 'ok', reason: null, count: 0 }, radar: { state: 'unavailable', reason: 'sign in required', count: 0 }, novelty: { state: 'ok', reason: null, count: 0 }, rule: { state: 'ok', reason: null, count: 0 }, definition: { state: 'ok', reason: null, count: 0 } } })
     const out = html(props(feed(q)))
     expect(out).toContain('data-source="moves" data-state="off"')
     expect(out).toContain('title="sign in required"')

@@ -171,6 +171,37 @@ async function scenario(s: ThesisStore): Promise<Record<string, unknown>> {
   put("list.end", await s.list());
   expect((await s.list()).map((x) => [x.id, x.status])).toEqual([["t3", "closed"], ["t1", "invalidated"], ["t2", "open"]]);
 
+  // recentChanges: invalidated theses, flips into a break that still holds, agent stance changes; inclusive of `since`.
+  const ETH: ThesisSubject = { kind: "asset", key: "ETH" };
+  const flip = (id: string, claimId: string, h: number): LedgerEvidence => ({
+    id, thesisId: "t6", claimId, kind: "tape", polarity: "contradicts", at: t(h), runId: null, note: "x", dedupeKey: `tape:${claimId}:${h}`,
+    source: { value: 59000, source: { label: "hyperliquid" }, ts: t(h) },
+  });
+  await s.create({ id: "t6", subject: ETH }, write({ revision: rev("t6", 1, { at: t(10) }), addClaims: [claim("c6", "t6", 1), claim("i6", "t6", 1, "invalidation")] }));
+  await s.appendRevision(write({ revision: rev("t6", 2, { at: t(11), stance: "short" }) })); // agent, stance changed
+  await s.appendRevision(write({ revision: rev("t6", 3, { at: t(12), stance: "short" }) })); // same stance: nothing
+  await s.appendRevision(write({ revision: rev("t6", 4, { at: t(13), stance: "neutral", author: "operator", runId: null }) })); // operator: nothing
+  await s.appendEvidence(flip("e10", "c6", 14));
+  await s.setClaimCheck("c6", { status: "contradicted", checkedAt: t(14), lastValue: 59000 });
+  await s.appendEvidence(flip("e11", "i6", 15));
+  await s.setClaimCheck("i6", { status: "triggered", checkedAt: t(15), lastValue: 59000 });
+  const brief = async (since: string) => (await s.recentChanges(since)).map((c) => [c.kind, c.thesisId, c.claimId, c.at]);
+  put("changes.all", await s.recentChanges(t(0)));
+  expect(await brief(t(0))).toEqual([
+    ["triggered", "t6", "i6", t(15)], ["contradicted", "t6", "c6", t(14)], ["revised", "t6", null, t(11)], ["invalidated", "t1", null, t(6)], ["revised", "t1", null, t(2)],
+  ]);
+  expect((await s.recentChanges(t(0)))[2]).toMatchObject({ stance: "short", from: "long", subject: ETH });
+  expect((await s.recentChanges(t(0)))[1]).toMatchObject({ check: { kind: "price_vs_level" }, value: 59000, stance: "neutral" });
+  expect((await brief(t(11))).map((c) => c[0])).toEqual(["triggered", "contradicted", "revised"]); // `since` is inclusive
+  expect((await brief(new Date(Date.parse(t(11)) + 1).toISOString())).map((c) => c[0])).toEqual(["triggered", "contradicted"]);
+  expect((await brief(t(6))).map((c) => c[1])).toEqual(["t6", "t6", "t6", "t1"]);
+  expect(await brief(t(16))).toEqual([]);
+  // A break that healed is no longer a change; a retired claim is not one either.
+  await s.setClaimCheck("c6", { status: "supported", checkedAt: t(16), lastValue: 61000 });
+  await s.appendRevision(write({ revision: rev("t6", 5, { at: t(17), stance: "neutral", author: "operator", runId: null }), retireClaimIds: ["i6"] }));
+  expect((await brief(t(0))).map((c) => [c[0], c[1]])).toEqual([["revised", "t6"], ["invalidated", "t1"], ["revised", "t1"]]);
+  put("changes.healed", await s.recentChanges(t(0)));
+
   // Two creates for one free subject at once: exactly one wins, the other is a conflict, one thesis is open.
   const SOL: ThesisSubject = { kind: "asset", key: "SOL" };
   const race = await Promise.allSettled(

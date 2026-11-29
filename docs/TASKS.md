@@ -17,6 +17,8 @@ by URL.
 - [x] Approval on the coin page (2026-11-12): the SETUP block carries APPROVE and REJECT with the feed's gates and
   `TicketDialog`, so `/feed` no longer blocks the 11-18 review. The liquidation map left the coin page (the crawler
   holds no positions without an always-on process); moves print as ordinary percent, not log-%.
+- [x] Queue thesis source (2026-11-29): the last 24 h of ledger changes (invalidated, invalidation triggered, claim
+  contradicted, agent stance change) list their coin or join its item (`ThesisStore.recentChanges`, docs/SPEC.md § Queue Q0).
 - [ ] Queue sources not yet in (docs/SPEC.md § Queue Q0), each with its blocker: board definitions, rules and novelty
   (answer "is there an edge", heavy to load, no per-item state, dozens a day would fill the cap); Intel alerts (the
   asset can be a narrative id: needs an asset-to-perp mapping and a rule for alerts Telegram already pushed);

@@ -3,6 +3,7 @@ import { pgDb, type Db } from "../platform/store-pg.js";
 import {
   alertHealed,
   applyCheck,
+  byChangeNewest,
   checkWrite,
   DEFAULT_LIST_LIMIT,
   parseEvidence,
@@ -13,6 +14,7 @@ import {
   ThesisStoreError,
   type ClaimCheck,
   type RevisionWrite,
+  type ThesisChange,
   type ThesisStore,
 } from "./store.js";
 
@@ -179,6 +181,36 @@ export class PgThesisStore implements ThesisStore {
 
   memory(subject: ThesisSubject, opts: { revisions: number; evidence: number }) {
     return readMemory(this, subject, opts);
+  }
+
+  async recentChanges(since: string) {
+    const from = iso(since);
+    const subject = (r: any): ThesisSubject => ({ kind: r.subject_kind, key: r.subject_key });
+    const invalidated = await this.db.query<any>(
+      `select ${THESIS_COLS} from thesis_views where status = 'invalidated' and updated_at >= $1::timestamptz`, [from],
+    );
+    // The latest tape flip into a break per claim inside the window, for claims that are still in that break.
+    const broken = await this.db.query<any>(
+      `select distinct on (c.id) c.id as claim_id, c.kind, c.check_def, c.status, c.last_value, e.at as flip_at, t.id as thesis_id, t.subject_kind, t.subject_key, t.stance
+       from thesis_evidence e join thesis_claims c on c.id = e.claim_id join thesis_views t on t.id = c.thesis_id
+       where e.kind = 'tape' and e.polarity = 'contradicts' and e.at >= $1::timestamptz and c.retired_rev is null and c.status in ('contradicted', 'triggered')
+       order by c.id, e.at desc, e.seq desc`,
+      [from],
+    );
+    const revised = await this.db.query<any>(
+      `select r.thesis_id, r.at, r.stance, p.stance as from_stance, t.subject_kind, t.subject_key
+       from thesis_revisions r join thesis_revisions p on p.thesis_id = r.thesis_id and p.rev = r.rev - 1 join thesis_views t on t.id = r.thesis_id
+       where r.author = 'agent' and r.at >= $1::timestamptz and r.stance <> p.stance`,
+      [from],
+    );
+    const out: ThesisChange[] = [
+      ...invalidated.map((r): ThesisChange => ({ kind: "invalidated", thesisId: r.id, subject: subject(r), at: iso(r.updated_at), stance: r.stance, from: null, claimId: null, check: null, value: null })),
+      ...broken.map((r): ThesisChange => ({
+        kind: r.status === "triggered" ? "triggered" : "contradicted", thesisId: r.thesis_id, subject: subject(r), at: iso(r.flip_at), stance: r.stance, from: null, claimId: r.claim_id, check: r.check_def, value: r.last_value ?? null,
+      })),
+      ...revised.map((r): ThesisChange => ({ kind: "revised", thesisId: r.thesis_id, subject: subject(r), at: iso(r.at), stance: r.stance, from: r.from_stance, claimId: null, check: null, value: null })),
+    ];
+    return out.sort(byChangeNewest);
   }
 
   async listClaims(thesisId: string, { live }: { live?: boolean } = {}) {

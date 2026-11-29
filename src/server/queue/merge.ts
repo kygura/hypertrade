@@ -8,6 +8,8 @@ import type { QueueDismissal } from "../platform/store.js";
 import { definitionSignal, noveltySignal, ruleSignal } from "../research/signals.js";
 import { definitionForKind } from "../signals/definitions.js";
 import type { DefinitionHit } from "../signals/scan.js";
+import type { ThesisChange } from "../thesis/store.js";
+import type { ThesisCheck } from "../../shared/intel.js";
 
 // The queue merge (docs/SPEC.md § Queue). Pure: the same sources give the same queue.
 // - One item per coin per UTC day, at most one part per source (opportunity: a ready one over a decided one, then
@@ -26,6 +28,10 @@ import type { DefinitionHit } from "../signals/scan.js";
 //   items cannot push the day's only ready setup or radar call over the cap.
 // - State: acted (an opportunity decided today) > dismissed (every part at or before the dismissal) > new.
 // - Display: new, acted, dismissed; then the same strength order as the slots.
+// - Thesis changes (docs/THESIS.md): the last 24 h of ledger events on an asset thesis, one part per coin (invalidated,
+//   then an invalidation triggered, a claim contradicted, an agent stance change; then newest). Score 2 when the
+//   operator's own view broke (invalidated, triggered), 1 otherwise, so they lead their coin's reason and outrank a
+//   bar-just-crossed setup or radar call; the part joins a coin another source listed instead of duplicating it.
 // - Reasons are facts written by code; the radar thesis (LLM text) never enters a reason.
 
 export type SourceInput<T> = { ok: T[] } | { unavailable: string };
@@ -93,6 +99,35 @@ export function definitionPart(h: DefinitionHit): QueuePart {
   return { source: "definition", ref: `${h.coin}:${h.definition.id}`, direction: s.direction, reason: clip(s.headline), score: 0, thesis: h.definition.id, at: isoOf(s.at), actedAt: null, href: boardHref(h.coin) };
 }
 
+export const THESIS_WINDOW_MS = 24 * 3_600_000;
+const THESIS_RANK = { invalidated: 0, triggered: 1, contradicted: 2, revised: 3 } as const;
+
+/** A check as its definition states it (never the claim's free text). */
+export function checkText(c: ThesisCheck): string {
+  switch (c.kind) {
+    case "price_vs_level": return `${c.asset} price ${c.op} ${px(c.level)}`;
+    case "metric_threshold": return `${c.series} ${c.op} ${px(c.value)}`;
+    case "funding_sign": return `${c.asset} funding ${c.sign}`;
+    case "oi_change": return `${c.asset} OI ${c.op} ${px(c.pct)}% in ${c.window_h}h`;
+    default: return `${"asset" in c ? `${c.asset} ` : ""}${c.kind.replace(/_/g, " ")}`;
+  }
+}
+
+/** A thesis ledger change as facts: what broke or moved, the check and the observed value. */
+export function thesisPart(c: ThesisChange): QueuePart {
+  const seen = c.value === null ? "" : ` · observed ${typeof c.value === "number" ? px(c.value) : c.value}`;
+  const what = c.check ? ` · ${checkText(c.check)}${seen}` : "";
+  const reason =
+    c.kind === "invalidated" ? `thesis invalidated · was ${c.stance}`
+    : c.kind === "triggered" ? `invalidation triggered${what}`
+    : c.kind === "contradicted" ? `claim contradicted${what}`
+    : `agent revision ${c.from} → ${c.stance}`;
+  return {
+    source: "thesis", ref: c.claimId ?? `${c.thesisId}:${c.kind}`, direction: c.stance === "neutral" ? null : c.stance, reason: clip(reason),
+    score: c.kind === "invalidated" || c.kind === "triggered" ? 2 : 1, thesis: null, at: isoOf(ms(c.at)), actedAt: null, href: coinHref(c.subject.key),
+  };
+}
+
 /** Parts that share a thesis count once; every other part counts for itself. */
 export const ideaCount = (parts: readonly Pick<QueuePart, "thesis">[]): number =>
   new Set(parts.flatMap((p) => p.thesis ?? [])).size + parts.filter((p) => p.thesis === null).length;
@@ -105,6 +140,8 @@ export interface MergeInput {
   /** A PUBLIC_MODE guest: no radar (LLM-written), no agent record. */
   guest: boolean;
   triage: SourceInput<TriageItem>;
+  /** Thesis ledger changes at or after now - 24 h (the merge applies the window; asset subjects only). */
+  thesis: SourceInput<ThesisChange>;
   /** Agent records of the last 24 h (any order): a 24 h move investigated late yesterday is the same move today. */
   records: AgentRecord[];
   /** Ready opportunities and those decided today. */
@@ -169,11 +206,18 @@ export function mergeQueue(q: MergeInput): MergedQueue {
       return part && validCoin(o.coin) ? [{ coin: o.coin, part, rank: o.status === "ready" ? 0 : 1 }] : [];
     }),
   );
+  const thesisIn: SourceInput<ThesisChange> = q.guest ? { unavailable: "sign in required" } : q.thesis;
   const yesterday = prevDay(q.day);
   const radar = bestPerCoin(
     ("ok" in radarIn ? radarIn.ok : [])
       .filter((c) => c.killed_at === null && c.date >= yesterday && c.date <= q.day && validCoin(c.market))
       .map((c) => ({ coin: c.market, part: radarPart(c), rank: 0 })),
+  );
+  const thesisFrom = q.now.getTime() - THESIS_WINDOW_MS;
+  const thesis = bestPerCoin(
+    ("ok" in thesisIn ? thesisIn.ok : [])
+      .filter((c) => c.subject.kind === "asset" && ms(c.at) >= thesisFrom && validCoin(c.subject.key))
+      .map((c) => ({ coin: c.subject.key, part: thesisPart(c), rank: THESIS_RANK[c.kind] })),
   );
   const rows = <T>(src: SourceInput<T>) => ("ok" in src ? src.ok : []);
   const novelty = bestPerCoin(
@@ -181,7 +225,7 @@ export function mergeQueue(q: MergeInput): MergedQueue {
   );
   const rule = bestPerCoin(rows(q.rules).filter((r) => validCoin(r.entry.rule.asset)).map((r) => ({ coin: r.entry.rule.asset, part: rulePart(r.entry, r.at), rank: 0 })));
   const definition = bestPerCoin(rows(q.definitions).filter((h) => validCoin(h.coin)).map((h) => ({ coin: h.coin, part: definitionPart(h), rank: 0 })));
-  const bySource: Record<QueueSource, Map<string, QueuePart>> = { moves, opportunity: opps, radar, novelty, rule, definition };
+  const bySource: Record<QueueSource, Map<string, QueuePart>> = { thesis, moves, opportunity: opps, radar, novelty, rule, definition };
 
   const triageByCoin = new Map(triage.map((t) => [t.coin, t]));
   const dismissedByCoin = new Map(q.dismissals.filter((d) => d.day === q.day).map((d) => [d.coin, ms(d.dismissedAt)]));
@@ -227,7 +271,7 @@ export function mergeQueue(q: MergeInput): MergedQueue {
     day: q.day,
     cap,
     overCap: slotted.length - listed.length,
-    sources: { moves: status(q.triage, moves.size), opportunity: status(q.opportunities, opps.size), radar: status(radarIn, radar.size),
+    sources: { thesis: status(thesisIn, thesis.size), moves: status(q.triage, moves.size), opportunity: status(q.opportunities, opps.size), radar: status(radarIn, radar.size),
       novelty: status(q.novelty, novelty.size), rule: status(q.rules, rule.size), definition: status(q.definitions, definition.size),
     },
     items: listed,

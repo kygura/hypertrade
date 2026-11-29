@@ -25,8 +25,14 @@ and Postgres twins, `ledger.ts` rules, `service.ts` shared by routes and MCP),
 - **Evidence**: append-only, optionally against one claim, with `polarity` (`confirms`, `contradicts`,
   `neutral`), `note` and a `dedupeKey` (adding the same key again is a no-op). Kinds:
   - `web`: a URL with title and time. One row per page per claim; utm parameters, fragments and trailing
-    slashes are ignored when deduplicating. `observed` is always stored false: nothing in the app fetched
-    the page, the agent says it read it.
+    slashes are ignored when deduplicating. `observed` is true only when the server itself fetched the
+    page at revise time (`src/server/thesis/urlCheck.ts`) and got a 2xx HTML, PDF or text response;
+    `httpStatus` (null when refused, timed out or unreachable) and `checkedAt` record that fetch. Rows
+    written before the check, or past its budget, have neither. The fetch reuses docwatch's SSRF guard:
+    https on the default port, a host resolving only to public addresses (private, loopback, link-local,
+    CGNAT, metadata, ULA and IPv4-in-IPv6 refused), the socket pinned to the vetted addresses, redirects
+    followed by hand (at most 3, each hop re-checked); 5 s per URL, 12 s per revision, 4 at a time, at
+    most 4 KB read. A failed fetch only leaves the source unobserved; the revision still lands.
   - `tape`: an observation the recheck wrote when a claim flipped (series value and time).
   - `record`: a pointer to a stored row in `agent_records`, `extreme_events` or `intel_research`.
 
@@ -35,14 +41,24 @@ and Postgres twins, `ledger.ts` rules, `service.ts` shared by routes and MCP),
 Every claim's `check` is one of these. The tape evaluator is the Intel thesis checker
 (`evaluateCheck`, `src/server/intel/thesis.ts`). `op` is one of `>`, `>=`, `<`, `<=`.
 
-| kind | fields |
-|---|---|
-| `metric_threshold` | `series`, `op`, `value` |
-| `price_vs_level` | `asset`, `op`, `level` (positive) |
-| `funding_sign` | `asset`, `sign` (`positive` or `negative`) |
-| `oi_change` | `asset`, `window_h` (1 to 2160), `op`, `pct` |
-| `event_exists` | `query` (up to 200 characters), `since_h` (1 to 2160) |
-| `unknown` | `reason` (optional): a claim code cannot check; its status stays `unknown` |
+| kind | fields | reads |
+|---|---|---|
+| `metric_threshold` | `series`, `op`, `value` | latest observation of the series |
+| `price_vs_level` | `asset`, `op`, `level` (positive) | live mark, else latest snapshot (24 h max age) |
+| `funding_sign` | `asset`, `sign` (`positive` or `negative`) | same reading as `price_vs_level` |
+| `oi_change` | `asset`, `window_h` (1 to 2160), `op`, `pct`, `price_dir` (optional, `up` or `down`) | current reading vs the snapshot at or before now − `window_h`; with `price_dir` the price change over the same two readings must also be `> 0` (up) or `< 0` (down), and the value reads `OI +12%, price -3%` |
+| `event_exists` | `query` (up to 200 characters), `since_h` (1 to 2160) | Intel events |
+| `price_held` | `asset`, `op`, `level` (positive), `window_h` (1 to 2160) | every stored 1h candle close in (now − `window_h`, last full hour] `op` `level`; the value is the worst close and its time. One close past the level contradicts; supported needs every close present |
+| `vs_btc` | `asset`, `window_h` (1 to 2160), `op`, `pct` | (asset close-to-close return − BTC close-to-close return) in percentage points, from 1h candles at the last full hour and `window_h` before it |
+| `funding_z` | `asset`, `lookback_h` (24 to 2160), `op`, `z` | robust z (median, MAD, the moves funding floor) of the latest stored hourly funding rate against the `lookback_h` hours before it; needs at least max(24, `lookback_h`/2) prior rows and a latest row under 3 h old |
+| `liquidations` | `asset`, `side` (`long` or `short`), `window_h` (1 to 2160), `op`, `usd` (≥ 0) | summed Coinalyze aggregate liquidation notional (`intel_flow`, `liq_long_usd` / `liq_short_usd`, 15-min bars) over the window; with rows missing at either end the sum is a lower bound, so it decides only a met `>`/`>=` or a broken `<`/`<=` |
+| `unknown` | `reason` (optional): a claim code cannot check; its status stays `unknown` | nothing |
+
+Missing or stale data is always `unknown`, never `contradicted`. Coverage: 1h candles and funding are
+synced every 15 minutes for the core coins (BTC, ETH, SOL, HYPE), Intel held ∪ watched coins and coins
+charted in the last 7 days; Coinalyze liquidations only for held ∪ watched (capped at
+`INTEL_FLOW_MAX_COINS`, default 8), kept 90 days. A thesis on any other coin reads `unknown` for these
+kinds.
 
 ## Lifecycle
 
@@ -76,9 +92,16 @@ both; close is the cookie only.
   `{thesis, revision, created, addedClaims}`: 201 when it opened a thesis, 200 otherwise.
   `addedClaims` carries the new stable ids. The caller does not choose `author`: the bearer is
   `agent`, the cookie is `operator`, and a submitted `author` is overwritten. A submitted
-  `source.observed` is overwritten with false.
+  `source.observed`, `httpStatus` or `checkedAt` is discarded; the server stamps them from its own fetch.
   Errors: 400 `{error, field}` for a body that fails the schema (it is strict: unknown fields are
   refused); 422 `{error, code}` for `retire_not_live`, `bad_claim_ref`, `no_invalidation`.
+- `POST /api/thesis/asset/:coin/draft` (cookie only) takes `{text, stance}` (text up to 2000) and returns
+  `{input, left, hasInvalidation}` without writing anything: the Intel thesis extraction
+  (`extractThesis`, fail-closed and capped) turned into a revision preview. `input` retires every live
+  claim of the open thesis and adds the extracted invalidations first (an invalidation without a catalog
+  check gets `unknown`), then claims and assumptions, up to 12; `left` counts what did not fit. The coin
+  page posts `input` unchanged to `/revise` when the operator confirms; with `hasInvalidation` false the
+  ledger would refuse it, so confirm is off. 503 `llm not configured`, 429 cap reached, 502 bad output.
 - `POST /api/thesis/:id/close` takes `{reason}` and returns `{thesis}`. 404 `not_found`, 409 `not_open`.
   Ledger refusals always carry `code`.
 
@@ -138,7 +161,6 @@ errors, so a ledger failure never breaks the moves loop or the verdict route.
 
 - Thesis items as a queue source (the queue only marks rows of coins that have a thesis).
 - Check kinds that are windowed, relative to BTC, on a funding z-score or on liquidations.
-- A server-side "URL actually seen" stamp for web evidence: `observed` is always false today.
 
 ## Research routine prompt
 

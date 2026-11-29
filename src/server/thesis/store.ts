@@ -1,3 +1,4 @@
+import type { ThesisCheck } from "../../shared/intel.js";
 import {
   LedgerClaimSchema,
   LedgerEvidenceSchema,
@@ -8,6 +9,7 @@ import {
   type LedgerThesis,
   type LedgerThesisStatus,
   type ThesisMemory,
+  type ThesisStance,
   type ThesisRevision,
   type ThesisSubject,
 } from "../../shared/thesisLedger.js";
@@ -33,6 +35,29 @@ export interface RevisionWrite {
 }
 
 export type ClaimCheck = Pick<LedgerClaim, "status" | "checkedAt" | "lastValue">;
+
+/**
+ * One thing that happened to a thesis since a time (ThesisStore.recentChanges), for the queue. Derived from ledger rows,
+ * nothing stored for it:
+ * - `invalidated`: the thesis is invalidated and its row moved at or after `since` (`at` = updatedAt).
+ * - `triggered` / `contradicted`: a live invalidation / claim that is in that status now and whose flip into a break
+ *   (the tape evidence a recheck appends on a status change, polarity contradicts) is at or after `since`.
+ * - `revised`: an agent revision at or after `since` whose stance differs from the previous revision's (rev 1 has none).
+ */
+export interface ThesisChange {
+  kind: "invalidated" | "triggered" | "contradicted" | "revised";
+  thesisId: string;
+  subject: ThesisSubject;
+  at: string;
+  /** The thesis's stance now (for `revised`, the new one). */
+  stance: ThesisStance;
+  /** `revised`: the previous revision's stance. Null otherwise. */
+  from: ThesisStance | null;
+  /** `triggered` / `contradicted`: the claim, its check and the observation behind the last check. Null otherwise. */
+  claimId: string | null;
+  check: ThesisCheck | null;
+  value: number | string | null;
+}
 
 export interface ThesisStore {
   /** The living thesis for a subject, or null. */
@@ -61,6 +86,8 @@ export interface ThesisStore {
   listClaims(thesisId: string, opts?: { live?: boolean }): Promise<LedgerClaim[]>;
   /** Newest first. */
   listEvidence(thesisId: string, opts?: { claimId?: string; limit?: number }): Promise<LedgerEvidence[]>;
+  /** Changes at or after `since` (ISO) across every thesis, newest first (ties: thesis id, kind, claim id). */
+  recentChanges(since: string): Promise<ThesisChange[]>;
   /** Newest first. */
   listRevisions(thesisId: string, opts?: { limit?: number }): Promise<ThesisRevision[]>;
 }
@@ -134,6 +161,11 @@ export const applyCheck = (c: LedgerClaim, check: ClaimCheck): LedgerClaim => pa
 
 const codeUnit = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 export const byUpdatedNewest = (a: LedgerThesis, b: LedgerThesis) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || codeUnit(a.id, b.id);
+
+const KIND_ORDER = { invalidated: 0, triggered: 1, contradicted: 2, revised: 3 } as const;
+/** recentChanges() order for both twins: newest first, then thesis id, kind, claim id. */
+export const byChangeNewest = (a: ThesisChange, b: ThesisChange) =>
+  Date.parse(b.at) - Date.parse(a.at) || codeUnit(a.thesisId, b.thesisId) || KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || codeUnit(a.claimId ?? "", b.claimId ?? "");
 
 /** memory() for both twins, over the interface's own reads. */
 export async function readMemory(s: ThesisStore, subject: ThesisSubject, opts: { revisions: number; evidence: number }): Promise<ThesisMemory | null> {

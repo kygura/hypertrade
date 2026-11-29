@@ -27,6 +27,7 @@ function setup(o: Partial<QueueRouteDeps> & { guest?: boolean; noStore?: boolean
     opportunities: async () => [],
     radar: async () => [],
     novelty: async () => [],
+    thesis: async () => [],
     rules: async () => [],
     definitions: async () => [],
     scan: () => ({ day, at: iso(T0), state: "ok", reason: null, watched: 31, overBudget: 0 }),

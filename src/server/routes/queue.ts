@@ -11,16 +11,17 @@ import type { CatalogueEntry } from "../lab/types.js";
 import { agentBlockedReason, agentStore, sharedAgentDeps } from "../moves/agentRoutes.js";
 import { triageBudget, triageId, utcDay, utcDayStart } from "../moves/triage.js";
 import type { PlatformStore, QueueDismissal } from "../platform/store.js";
-import { mergeQueue, RECORD_WINDOW_MS, type SourceInput } from "../queue/merge.js";
+import { mergeQueue, RECORD_WINDOW_MS, THESIS_WINDOW_MS, type SourceInput } from "../queue/merge.js";
 import { readRadar } from "../research/radar.js";
 import { firingEntries } from "../research/signals.js";
 import { bounded } from "../research/study.js";
 import type { DefinitionHit } from "../signals/scan.js";
+import { thesisStore, type ThesisChange } from "../thesis/store.js";
 import { defaultBoardDeps, platformContext, RADAR_DIR } from "./research.js";
 
 // /api/queue (docs/SPEC.md § Queue): one short list of what deserves a look, merged from the moves triage queue,
-// ready platform opportunities, landed radar calls and pushed novelty extremes under one daily budget
-// (MOVES_TRIAGE_DAILY); catalogue rules and signal definitions in zone join a listed coin as witnesses. The three
+// ready platform opportunities, landed radar calls, pushed novelty extremes and the last 24 h of thesis ledger
+// changes (none for a guest) under one daily budget (MOVES_TRIAGE_DAILY); catalogue rules and signal definitions in zone join a listed coin as witnesses. The three
 // research sources are the board's own loaders (their memos), bounded like every source here: a first load slower
 // than the bound answers `unavailable` once and is there on a later poll.
 //   GET  /               → QueueResponse. Guest-readable in PUBLIC_MODE: a guest gets no radar and no agent record.
@@ -47,6 +48,8 @@ export interface QueueRouteDeps {
   rules(): Promise<{ entry: CatalogueEntry; at: number }[]>;
   /** Signal definitions in zone on the latest closed daily bar; throws with the reason where no scan can run. */
   definitions(): Promise<DefinitionHit[]>;
+  /** Thesis ledger changes at or after `since` (ISO); throws when the ledger cannot be read. */
+  thesis(since: string): Promise<ThesisChange[]>;
   /** The latest triage pass, stored by the moves-agent job or loop (its `watched` count, as /api/moves/triage reads it). */
   scan(): TriageScan | null | Promise<TriageScan | null>;
   /** The agent's deps less the store (daily cap, LLM wiring). */
@@ -82,9 +85,10 @@ export function queueRoutes(d: QueueRouteDeps) {
       const none = <T>(reason: string): Promise<SourceInput<T>> => Promise.resolve({ unavailable: reason });
       const yesterday = utcDay(new Date(dayStart.getTime() - 86_400_000));
       const [novelty, rules, definitions] = await Promise.all([load("novelty", () => d.novelty(yesterday), ms), load("rules", () => d.rules(), ms), load("definitions", () => d.definitions(), ms)]);
-      const [triage, opportunities, radar, records, dismissals, runs, scan, run] = await Promise.all([
+      const [triage, opportunities, thesis, radar, records, dismissals, runs, scan, run] = await Promise.all([
         off ? none<TriageItem>(off) : store ? load("triage", () => store.listTriage(day), ms) : none<TriageItem>(NO_STORE),
         store ? load("opportunities", () => d.opportunities(dayStart), ms) : none<Opportunity>(NO_STORE),
+        hide ? none<ThesisChange>("sign in required") : load("thesis", () => d.thesis(new Date(now.getTime() - THESIS_WINDOW_MS).toISOString()), ms),
         hide ? none<RadarCall>("sign in required") : load("radar", () => d.radar(), ms),
         store && !hide ? load<AgentRecord>("records", () => store.listAgentRecords({ since: new Date(now.getTime() - RECORD_WINDOW_MS).toISOString(), limit: 1000 }), ms) : none<AgentRecord>(NO_STORE),
         store ? load<QueueDismissal>("dismissals", () => store.listQueueDismissals(day), ms) : none<QueueDismissal>(NO_STORE),
@@ -95,7 +99,7 @@ export function queueRoutes(d: QueueRouteDeps) {
         off || !store ? null : bounded(store.movesRunAt("24h"), null, ms, "queue moves run"),
       ]);
       const merged = mergeQueue({
-        day, now, cap: d.cap, guest: hide, triage, opportunities, radar, novelty, rules, definitions,
+        day, now, cap: d.cap, guest: hide, triage, thesis, opportunities, radar, novelty, rules, definitions,
         records: "ok" in records ? records.ok : [],
         dismissals: "ok" in dismissals ? dismissals.ok : [],
       });
@@ -137,6 +141,7 @@ export const defaultQueueDeps = (): QueueRouteDeps => {
   },
   definitions: async () => (await board.definitions()).hits,
   cap: triageBudget(),
+  thesis: (since) => thesisStore().recentChanges(since),
   store: agentStore,
   movesUnavailable: () => null,
   opportunities: async (dayStart) => {

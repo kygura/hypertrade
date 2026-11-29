@@ -9,7 +9,7 @@ import { DASH } from '../moves/logic'
 // the source chips (a source problem is one quiet line, never a card), row labels, the default selection and the
 // record chip. Facts only; nothing here judges an item.
 
-export const PART_LABEL: Record<QueueSource, string> = { moves: 'MOVES', opportunity: 'SETUP', radar: 'RADAR', novelty: 'NOVEL', rule: 'RULE', definition: 'DEF' }
+export const PART_LABEL: Record<QueueSource, string> = { thesis: 'THESIS', moves: 'MOVES', opportunity: 'SETUP', radar: 'RADAR', novelty: 'NOVEL', rule: 'RULE', definition: 'DEF' }
 
 /** `QUEUE · 5 listed of 8 · 2 weaker over cap`. */
 export function headerLine(q: Pick<QueueResponse, 'items' | 'cap' | 'overCap'>): string {
@@ -128,7 +128,7 @@ export function queueTakeaway(q: Pick<QueueResponse, 'items'>): string | null {
 
 /** What puts a coin in the queue, for the empty list; says so when no moves scan has run yet. */
 export function emptyWhy(q: Pick<QueueResponse, 'watched' | 'sources'>): string {
-  const bar = `A coin is listed when the moves scan measures an unusual 24h move (residual z of ${GUIDE.queueZ} or more with a move of at least ${GUIDE.queueMinMovePct}%) or a fully met ENTER or FADE checklist, when the scanner has a ready setup, when the radar lands a call, or when the novelty detector pushes a new extreme. A rule or definition in zone is shown on a listed coin and lists none by itself.`
+  const bar = `A coin is listed when the moves scan measures an unusual 24h move (residual z of ${GUIDE.queueZ} or more with a move of at least ${GUIDE.queueMinMovePct}%) or a fully met ENTER or FADE checklist, when the scanner has a ready setup, when the radar lands a call, when the novelty detector pushes a new extreme, or when a thesis was invalidated, had a claim contradicted or was restated by the agent in the last 24h. A rule or definition in zone is shown on a listed coin and lists none by itself.`
   return q.sources.moves.state === 'ok' && q.watched === 0 ? `${bar} No moves scan is stored yet, so MOVES has ranked nothing.` : bar
 }
 
@@ -140,12 +140,16 @@ export const REASON_TERMS: readonly Term[] = [
   ['FADE 3/3 · ENTER 3/3', 'A checklist with every condition met. FADE: one side crowded, attention saturated, liquidations nearby. ENTER: attention rising, little crowding, a residual z of ' + GUIDE.enterResidualZ + ' or more.'],
   ['crowd long 3/4', 'Crowding checks met on that side, out of those that could be evaluated.'],
   ['crowded_short long · ready · net 42 bps', 'A scanner setup: its kind, side, status, and its expected edge after fees, slippage and funding in basis points (1 bp = 0.01%).'],
+  ['thesis invalidated · was long', 'The thesis on file was invalidated by a triggered WRONG IF. Its side is the stance it held.'],
+  ['claim contradicted · BTC price > 60000 · observed 59000', 'A claim or WRONG IF check of the thesis changed to broken; the check as written and the value it read.'],
+  ['agent revision long → short', 'The agent restated the thesis with a different stance.'],
   ['ride long · catalyst · kill 31.2', 'A radar call: stance (ride or fade), side, kind, and the price at which the call is closed.'],
 ]
 
 export const QUEUE_TERMS: readonly Term[] = [
   ['listed of N', 'Coins on today’s list out of the daily cap. One cap covers every source; the day is the UTC day.'],
   ['weaker over cap', 'Coins that crossed a bar but ranked below the listed ones. Counted, not shown.'],
+  ['THESIS', 'The thesis ledger changed on this coin in the last 24h: the thesis was invalidated, a WRONG IF triggered, a claim was contradicted, or the agent revised its stance. Open the coin for the thesis itself.'],
   ['MOVES', `Flagged by the moves scan: on the 24h window its residual z is ${GUIDE.queueZ} or more in size with a total move of at least ${GUIDE.queueMinMovePct}%, or an ENTER or FADE checklist has all ${GUIDE.queueMinChecks} conditions met.`],
   ['SETUP', 'The scanner has a setup for this coin that is ready, or one that was decided today.'],
   ['RADAR', 'The twice-daily radar routine landed a call on this market today or yesterday, and its close price has not been reached.'],
