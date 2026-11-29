@@ -18,7 +18,7 @@ export function item(coin: string, over: Partial<QueueItem> = {}): QueueItem {
 
 export const setupPart = (coin: string) => ({
   source: 'opportunity' as const, ref: '00000000-0000-4000-8000-000000000001', direction: 'long' as const, reason: 'crowded_short long · ready · net 42 bps',
-  score: 1, thesis: null, at: '2026-11-11T14:10:00.000Z', actedAt: null, href: `/feed?id=00000000-0000-4000-8000-000000000001&coin=${coin}`,
+  score: 1, thesis: null, at: '2026-11-11T14:10:00.000Z', actedAt: null, href: `/coin/${coin}`,
 })
 
 export function queueResponse(over: Partial<QueueResponse> = {}): QueueResponse {

@@ -32,7 +32,9 @@ and Postgres twins, `ledger.ts` rules, `service.ts` shared by routes and MCP),
     https on the default port, a host resolving only to public addresses (private, loopback, link-local,
     CGNAT, metadata, ULA and IPv4-in-IPv6 refused), the socket pinned to the vetted addresses, redirects
     followed by hand (at most 3, each hop re-checked); 5 s per URL, 12 s per revision, 4 at a time, at
-    most 4 KB read. A failed fetch only leaves the source unobserved; the revision still lands.
+    most 4 KB read, at most 3 distinct URLs per host per revision (the rest stay unobserved). The ledger's
+    checks run before any fetch, so a refused revision fetches nothing. A failed fetch only leaves the
+    source unobserved; the revision still lands.
   - `tape`: an observation the recheck wrote when a claim flipped (series value and time).
   - `record`: a pointer to a stored row in `agent_records`, `extreme_events` or `intel_research`.
 
@@ -54,7 +56,11 @@ Every claim's `check` is one of these. The tape evaluator is the Intel thesis ch
 | `liquidations` | `asset`, `side` (`long` or `short`), `window_h` (1 to 2160), `op`, `usd` (≥ 0) | summed Coinalyze aggregate liquidation notional (`intel_flow`, `liq_long_usd` / `liq_short_usd`, 15-min bars) over the window; with rows missing at either end the sum is a lower bound, so it decides only a met `>`/`>=` or a broken `<`/`<=` |
 | `unknown` | `reason` (optional): a claim code cannot check; its status stays `unknown` | nothing |
 
-Missing or stale data is always `unknown`, never `contradicted`. Coverage: 1h candles and funding are
+With no reading, or one too old for its kind, a check is `unknown`. With partial data it decides only what
+the rows it has already prove, which can be `contradicted`: one stored close past the level contradicts
+`price_held` even with other closes missing (supported needs every close), and a `liquidations` sum with rows
+missing is a lower bound, so it can still be supported for a met `>`/`>=` and contradicted for a broken
+`<`/`<=`; anything else stays `unknown`. Coverage: 1h candles and funding are
 synced every 15 minutes for the core coins (BTC, ETH, SOL, HYPE), Intel held ∪ watched coins and coins
 charted in the last 7 days; Coinalyze liquidations only for held ∪ watched (capped at
 `INTEL_FLOW_MAX_COINS`, default 8), kept 90 days. A thesis on any other coin reads `unknown` for these
@@ -140,6 +146,9 @@ status are written by the ledger as described under Lifecycle. One thesis failin
   title names the subject and whether the thesis was invalidated; each line is a fact: claim text, observed
   value, source and time, never a verdict. Claim text that reads as advice is replaced by a neutral phrase.
   No notifier configured: no push.
+- **Cooldown**: a claim's alert mark (`thesis_claims.alerted_at`) survives a heal for 6 h after the alert
+  (`clearsAlertMark`, `ALERT_COOLDOWN_MS`): a heal or a new break 6 h or more after it clears the mark, so a claim
+  flapping at its level pushes at most once per 6 h. `unknown` never clears it.
 - **Repeat pass**: the `tape` row is written only on a flip and deduped, so a second pass over the same reading
   has no new flip and sends nothing. A thesis that is already `invalidated` is not open and is not rechecked.
 
@@ -157,10 +166,13 @@ errors, so a ledger failure never breaks the moves loop or the verdict route.
   is `confirms` when the record's direction equals the thesis stance and it held, or differs and it did not
   hold; otherwise `contradicts`. A `neutral` stance, no direction or no grade gives `neutral`.
 
-## Not built yet
+## Queue
 
-- Thesis items as a queue source (the queue only marks rows of coins that have a thesis).
-- Check kinds that are windowed, relative to BTC, on a funding z-score or on liquidations.
+The last 24 h of changes on asset theses are a queue source (docs/SPEC.md § Queue): a thesis invalidated, an
+invalidation triggered, a claim contradicted, an agent stance change; the drill-in is `/coin/:coin`. A break is
+dated from its first `contradicts` tape row. A flip to `unknown` writes no row, so a break that goes dark and
+comes back is the same break; a heal (a `confirms` row) ends it only for a `contradicts` row 6 h or more after the
+break's start, the alert cooldown below. Neither re-opens a dismissed item.
 
 ## Research routine prompt
 

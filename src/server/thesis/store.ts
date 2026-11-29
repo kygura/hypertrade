@@ -70,7 +70,7 @@ export interface ThesisStore {
   create(thesis: { id: string; subject: ThesisSubject }, write: RevisionWrite): Promise<LedgerThesis>;
   /** Revision head + 1 on an open thesis: bumps headRev/stance/updatedAt, adds and retires claims, inserts evidence. */
   appendRevision(write: RevisionWrite): Promise<LedgerThesis>;
-  /** The outcome of a recheck. Null when the claim does not exist. A status that heals (alertHealed) clears the alert mark. */
+  /** The outcome of a recheck. Null when the claim does not exist. A heal clears the alert mark once its cooldown has passed (clearsAlertMark). */
   setClaimCheck(claimId: string, check: ClaimCheck): Promise<LedgerClaim | null>;
   /** Live claims of the thesis in a break status (contradicted / triggered) not yet alerted for that break, insertion order. */
   pendingAlerts(thesisId: string): Promise<LedgerClaim[]>;
@@ -155,6 +155,36 @@ export const isAlertStatus = (s: string) => (ALERT_STATUSES as readonly string[]
  * a data gap between two readings of the same break is not a new break.
  */
 export const alertHealed = (s: string) => s === "supported" || s === "clear";
+
+/**
+ * Pure: when a claim's current break started, from its tape rows in (at, insertion) order. The first contradicts row
+ * starts it; a gap through unknown writes no row, so it does not end it; a heal (a confirms row) ends it only for a
+ * contradicts row ALERT_COOLDOWN_MS or more after the break's start, the alert mark's rule, so a claim flapping at its
+ * level is one break until then. Null with no contradicts row.
+ */
+export function breakStart(rows: readonly Pick<LedgerEvidence, "at" | "polarity">[]): string | null {
+  let start: string | null = null;
+  let healed = false;
+  for (const r of rows) {
+    if (r.polarity === "confirms") healed = true;
+    else if (r.polarity === "contradicts") {
+      if (start === null || (healed && Date.parse(r.at) - Date.parse(start) >= ALERT_COOLDOWN_MS)) start = r.at;
+      healed = false;
+    }
+  }
+  return start;
+}
+
+/** How long an alerted break's mark outlives a heal, so a claim flapping at its level is not pushed every other pass. */
+export const ALERT_COOLDOWN_MS = 6 * 3_600_000;
+
+/**
+ * Pure: does this check clear the claim's alert mark? Only once the cooldown since the alert has passed, on a heal
+ * (alertHealed) or on a break straight out of a healed status; within the cooldown a heal and a new break are the
+ * same alerted break. Unknown never clears it.
+ */
+export const clearsAlertMark = (prev: string, next: string, alertedAt: string | null, at: string): boolean =>
+  alertedAt !== null && Date.parse(at) - Date.parse(alertedAt) >= ALERT_COOLDOWN_MS && (alertHealed(next) || (isAlertStatus(next) && alertHealed(prev)));
 
 /** Merges a recheck outcome into a claim; throws when the status does not fit the claim's kind. */
 export const applyCheck = (c: LedgerClaim, check: ClaimCheck): LedgerClaim => parseClaim({ ...c, ...check } as LedgerClaim);

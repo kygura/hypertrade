@@ -15,7 +15,7 @@ import {
   type ThesisSubject,
 } from "../../shared/thesisLedger.js";
 import type { ExtractResult } from "../intel/thesis.js";
-import { revise, type LedgerDeps, type ReviseResult } from "./ledger.js";
+import { revise, validateRevision, type LedgerDeps, type ReviseResult } from "./ledger.js";
 import type { ThesisStore } from "./store.js";
 import { checkUrls, type UrlSeen } from "./urlCheck.js";
 
@@ -63,10 +63,24 @@ export const defaultUrlChecker =
   (urls) =>
     checkUrls(urls, { now });
 
+/** Distinct URLs fetched per host per revision; further URLs on that host stay unobserved. */
+export const URLS_PER_HOST = 3;
+
+/** Pure: the distinct URLs to fetch, in order, at most URLS_PER_HOST per host. */
+export function urlsToCheck(urls: readonly string[]): string[] {
+  const perHost = new Map<string, number>();
+  return [...new Set(urls)].filter((u) => {
+    const host = new URL(u).host;
+    const n = perHost.get(host) ?? 0;
+    perHost.set(host, n + 1);
+    return n < URLS_PER_HOST;
+  });
+}
+
 /** Stamps each web source from the checker: observed only on the server's own 2xx page, plus the status and time. */
 export async function stampSources(input: RevisionInput, check: UrlChecker): Promise<RevisionInput> {
   if (!input.evidence.length) return input;
-  const seen = await check(input.evidence.map((e) => e.source.url));
+  const seen = await check(urlsToCheck(input.evidence.map((e) => e.source.url)));
   return {
     ...input,
     evidence: input.evidence.map((e) => {
@@ -76,8 +90,12 @@ export async function stampSources(input: RevisionInput, check: UrlChecker): Pro
   };
 }
 
-/** The ledger's revise behind the URL stamp. Without `checkUrls` every web source stays unobserved. */
+/**
+ * The ledger's revise behind the URL stamp. The ledger's checks run first, so a refused revision fetches nothing.
+ * Without `checkUrls` every web source stays unobserved.
+ */
 export async function reviseThesis(store: ThesisStore, subject: ThesisSubject, input: RevisionInput, deps: LedgerDeps & { checkUrls?: UrlChecker }): Promise<ReviseResult> {
+  await validateRevision(store, subject, input);
   const stamped = deps.checkUrls ? await stampSources(input, deps.checkUrls) : input;
   return revise(store, subject, stamped, deps);
 }

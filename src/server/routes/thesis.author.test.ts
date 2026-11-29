@@ -52,6 +52,38 @@ describe("revise route: URL stamp", () => {
     expect(by["https://example.com/a"]).toMatchObject({ observed: true, httpStatus: 200, checkedAt: at });
     expect(by["https://example.com/b"]).toMatchObject({ observed: false, httpStatus: null, checkedAt: at });
   });
+  test("a refused revision fetches nothing: the ledger's checks run before the URL stamp", async () => {
+    const fetched: string[] = [];
+    const check: UrlChecker = async (u) => (fetched.push(...u), new Map());
+    const { app, store } = setup({ operator: false, checkUrls: check });
+    const src = (url: string, claimRef: unknown = 0) => ({ claimRef, polarity: "confirms", source: { url, title: "t" } });
+    const claim = { kind: "claim", text: "above 2500", check: priceCheck(">", 2500) };
+    const inval = { kind: "invalidation", text: "under 2000", check: priceCheck("<", 2000) };
+    for (const body of [
+      { addClaims: [claim], evidence: [src("https://example.com/a")] }, // no_invalidation
+      { addClaims: [inval], evidence: [src("https://example.com/a", 5)] }, // bad_claim_ref
+      { addClaims: [inval], retireClaimIds: ["ghost"], evidence: [src("https://example.com/a")] }, // retire_not_live
+    ]) {
+      expect((await app.request("/thesis/asset/ETH/revise", post({ stance: "long", summary: "s", reason: "r", ...body }))).status).toBe(422);
+    }
+    expect(fetched).toEqual([]);
+    expect(await store.list()).toEqual([]);
+  });
+
+  test("at most 3 URLs per host are fetched per revision; the rest stay unobserved", async () => {
+    const at = new Date(T).toISOString();
+    const fetched: string[] = [];
+    const check: UrlChecker = async (u) => (fetched.push(...u), new Map(u.map((x) => [x, { status: 200, observed: true, at }])));
+    const { app } = setup({ operator: false, checkUrls: check });
+    const urls = ["https://example.com/1", "https://example.com/2", "https://EXAMPLE.com/3", "https://example.com/4", "https://example.com/5", "https://other.org/a", "https://example.com/1"];
+    const evidence = urls.map((url) => ({ claimRef: null, polarity: "confirms", source: { url, title: "t" } }));
+    const res = await app.request("/thesis/asset/ETH/revise", post({ stance: "long", summary: "s", reason: "r", addClaims: [{ kind: "invalidation", text: "under 2000", check: priceCheck("<", 2000) }], evidence }));
+    expect(res.status).toBe(201);
+    expect(fetched).toEqual(["https://example.com/1", "https://example.com/2", "https://EXAMPLE.com/3", "https://other.org/a"]);
+    const mem = await (await app.request("/thesis/asset/ETH")).json();
+    const observed = Object.fromEntries(mem.evidence.map((e: { source: { url: string; observed: boolean } }) => [e.source.url, e.source.observed]));
+    expect(observed).toMatchObject({ "https://example.com/1": true, "https://other.org/a": true, "https://example.com/4": false, "https://example.com/5": false });
+  });
 });
 
 describe("draftFromExtraction", () => {

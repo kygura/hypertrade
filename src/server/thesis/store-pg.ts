@@ -1,8 +1,9 @@
 import type { LedgerClaim, LedgerEvidence, LedgerThesis, LedgerThesisStatus, ThesisRevision, ThesisSubject } from "../../shared/thesisLedger.js";
 import { pgDb, type Db } from "../platform/store-pg.js";
 import {
-  alertHealed,
   applyCheck,
+  breakStart,
+  clearsAlertMark,
   byChangeNewest,
   checkWrite,
   DEFAULT_LIST_LIMIT,
@@ -136,13 +137,14 @@ export class PgThesisStore implements ThesisStore {
 
   setClaimCheck(claimId: string, check: ClaimCheck) {
     return this.db.tx(async (db) => {
-      const [r] = await db.query<any>(`select ${CLAIM_COLS} from thesis_claims where id = $1 for update`, [claimId]);
+      const [r] = await db.query<any>(`select ${CLAIM_COLS}, alerted_at from thesis_claims where id = $1 for update`, [claimId]);
       if (!r) return null;
       const next = applyCheck(toClaim(r), check);
+      const clear = clearsAlertMark(r.status, next.status, isoOrNull(r.alerted_at), next.checkedAt!);
       await db.query(
         `update thesis_claims set status = $2, checked_at = $3::timestamptz, last_value = $4::text::jsonb,
            alerted_at = case when $5::boolean then null else alerted_at end where id = $1`,
-        [claimId, next.status, next.checkedAt, next.lastValue === null ? null : J(next.lastValue), alertHealed(next.status)],
+        [claimId, next.status, next.checkedAt, next.lastValue === null ? null : J(next.lastValue), clear],
       );
       return next;
     });
@@ -189,14 +191,21 @@ export class PgThesisStore implements ThesisStore {
     const invalidated = await this.db.query<any>(
       `select ${THESIS_COLS} from thesis_views where status = 'invalidated' and updated_at >= $1::timestamptz`, [from],
     );
-    // The latest tape flip into a break per claim inside the window, for claims that are still in that break.
-    const broken = await this.db.query<any>(
-      `select distinct on (c.id) c.id as claim_id, c.kind, c.check_def, c.status, c.last_value, e.at as flip_at, t.id as thesis_id, t.subject_kind, t.subject_key, t.stance
+    // Per live claim still in a break, its tape rows in order; breakStart dates the break (a gap through unknown or a
+    // heal inside the cooldown is the same break), then the window applies.
+    const tape = await this.db.query<any>(
+      `select c.id as claim_id, c.kind, c.check_def, c.status, c.last_value, e.at, e.polarity, t.id as thesis_id, t.subject_kind, t.subject_key, t.stance
        from thesis_evidence e join thesis_claims c on c.id = e.claim_id join thesis_views t on t.id = c.thesis_id
-       where e.kind = 'tape' and e.polarity = 'contradicts' and e.at >= $1::timestamptz and c.retired_rev is null and c.status in ('contradicted', 'triggered')
-       order by c.id, e.at desc, e.seq desc`,
-      [from],
+       where e.kind = 'tape' and c.retired_rev is null and c.status in ('contradicted', 'triggered')
+       order by c.id, e.at, e.seq`,
+      [],
     );
+    const byClaim = new Map<string, any[]>();
+    for (const r of tape) byClaim.set(r.claim_id, [...(byClaim.get(r.claim_id) ?? []), r]);
+    const broken = [...byClaim.values()].flatMap((rows) => {
+      const at = breakStart(rows.map((r) => ({ at: iso(r.at), polarity: r.polarity })));
+      return at !== null && at >= from ? [{ ...rows[0], flip_at: at }] : [];
+    });
     const revised = await this.db.query<any>(
       `select r.thesis_id, r.at, r.stance, p.stance as from_stance, t.subject_kind, t.subject_key
        from thesis_revisions r join thesis_revisions p on p.thesis_id = r.thesis_id and p.rev = r.rev - 1 join thesis_views t on t.id = r.thesis_id

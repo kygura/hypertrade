@@ -74,7 +74,7 @@ describe("mergeQueue", () => {
       mergeQueue(input({ triage: { ok: [triage("SOL", 3, { score: 1.5 })] }, opportunities: { ok: [take] } })),
     );
     expect(q.items.map((i) => i.coin)).toEqual(["SOL", "WIF"]);
-    expect(q.items[1]!.parts).toEqual([{ source: "opportunity", ref: take.id, direction: "long", reason: "oi_flush long · ready", score: 1, thesis: null, at: t(5), actedAt: null, href: `/feed?id=${take.id}` }]);
+    expect(q.items[1]!.parts).toEqual([{ source: "opportunity", ref: take.id, direction: "long", reason: "oi_flush long · ready", score: 1, thesis: null, at: t(5), actedAt: null, href: "/coin/WIF" }]);
     expect(q.sources.opportunity).toEqual({ state: "ok", reason: null, count: 1 });
   });
 
@@ -224,7 +224,7 @@ describe("parts", () => {
     const dayStart = new Date(`${DAY}T00:00:00Z`);
     expect(opportunityPart(opp("SOL", 1, { status: "calculated" }), dayStart)).toBeNull();
     expect(opportunityPart(opp("SOL", 1, { status: "expired" }), dayStart)).toBeNull();
-    expect(opportunityPart(opp("SOL", 1), dayStart)!.href).toStartWith("/feed?id=");
+    expect(opportunityPart(opp("SOL", 1), dayStart)!.href).toBe("/coin/SOL");
     expect(radarPart(call("SOL", 2)).at).toBe(t(2));
   });
 

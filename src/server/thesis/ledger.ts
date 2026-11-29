@@ -7,6 +7,7 @@ import {
   type LedgerClaimStatus,
   type LedgerEvidence,
   type LedgerThesis,
+  type RevisionInput,
   type RevisionInputRaw,
   type ThesisAuthor,
   type ThesisRevision,
@@ -70,6 +71,37 @@ export interface ReviseResult {
   addedClaims: LedgerClaim[];
 }
 
+export interface ValidRevision {
+  subject: ThesisSubject;
+  input: RevisionInput;
+  /** The subject's open thesis as read, and its live claims. */
+  open: LedgerThesis | null;
+  live: LedgerClaim[];
+}
+
+/**
+ * The ledger's checks on a revision, read-only: throws a ZodError for a malformed input and a LedgerError when a
+ * retired claim is not live on the thesis, the revision would leave no live invalidation claim, or an evidence claimRef
+ * does not resolve. revise() runs exactly this; reviseThesis runs it before fetching any URL.
+ */
+export async function validateRevision(store: ThesisStore, subject: ThesisSubject, input: RevisionInputRaw): Promise<ValidRevision> {
+  const sub = ThesisSubjectSchema.parse(subject);
+  const inp = RevisionInputSchema.parse(input);
+  const open = await store.getOpen(sub);
+  const live = open ? await store.listClaims(open.id, { live: true }) : [];
+  const liveIds = new Set(live.map((c) => c.id));
+  const retire = new Set(inp.retireClaimIds);
+  for (const r of retire) if (!liveIds.has(r)) throw new LedgerError("retire_not_live", `claim ${r} is not a live claim of this thesis`);
+  const stays = [...live.filter((c) => !retire.has(c.id)), ...inp.addClaims];
+  if (!stays.some((c) => c.kind === "invalidation")) throw new LedgerError("no_invalidation", "a living thesis needs at least one invalidation claim: what would prove it wrong");
+  inp.evidence.forEach((e, i) => {
+    // A retired claim can still be cited by the revision that retires it (the source is why it goes).
+    const ok = e.claimRef === null || (typeof e.claimRef === "number" ? e.claimRef < inp.addClaims.length : liveIds.has(e.claimRef));
+    if (!ok) throw new LedgerError("bad_claim_ref", `evidence[${i}].claimRef ${JSON.stringify(e.claimRef)} is neither a live claim id nor an index into addClaims`);
+  });
+  return { subject: sub, input: inp, open, live };
+}
+
 /**
  * Opens the subject's thesis at rev 1, or appends rev n + 1 to its open one. Throws a ZodError for a malformed
  * input and a LedgerError (nothing written) when a retired claim is not live on the thesis, an evidence claimRef
@@ -77,27 +109,19 @@ export interface ReviseResult {
  * subject's thesis between this call's read and its write.
  */
 export async function revise(store: ThesisStore, subject: ThesisSubject, input: RevisionInputRaw, deps: LedgerDeps): Promise<ReviseResult> {
-  const sub = ThesisSubjectSchema.parse(subject);
-  const inp = RevisionInputSchema.parse(input);
+  const { subject: sub, input: inp, open, live } = await validateRevision(store, subject, input);
   const id = deps.id ?? randomUUID;
   const at = deps.now().toISOString();
-
-  const open = await store.getOpen(sub);
-  const live = open ? await store.listClaims(open.id, { live: true }) : [];
   const liveIds = new Set(live.map((c) => c.id));
   const retire = new Set(inp.retireClaimIds);
-  for (const r of retire) if (!liveIds.has(r)) throw new LedgerError("retire_not_live", `claim ${r} is not a live claim of this thesis`);
 
   const thesisId = open?.id ?? id();
   const rev = (open?.headRev ?? 0) + 1;
   const addedClaims = inp.addClaims.map((c): LedgerClaim => ({ ...c, id: id(), thesisId, status: "unknown", addedRev: rev, retiredRev: null, checkedAt: null, lastValue: null }));
-  const stays = [...live.filter((c) => !retire.has(c.id)), ...addedClaims];
-  if (!stays.some((c) => c.kind === "invalidation")) throw new LedgerError("no_invalidation", "a living thesis needs at least one invalidation claim: what would prove it wrong");
 
-  const evidence = inp.evidence.map((e, i): LedgerEvidence => {
-    // A retired claim can still be cited by the revision that retires it (the source is why it goes).
-    const claimId = e.claimRef === null ? null : typeof e.claimRef === "number" ? addedClaims[e.claimRef]?.id : liveIds.has(e.claimRef) ? e.claimRef : undefined;
-    if (claimId === undefined) throw new LedgerError("bad_claim_ref", `evidence[${i}].claimRef ${JSON.stringify(e.claimRef)} is neither a live claim id nor an index into addClaims`);
+  const evidence = inp.evidence.map((e): LedgerEvidence => {
+    // validateRevision resolved every claimRef: null, an index into addClaims, or a live claim id.
+    const claimId = e.claimRef === null ? null : typeof e.claimRef === "number" ? addedClaims[e.claimRef]!.id : e.claimRef;
     return { id: id(), thesisId, claimId, kind: "web", polarity: e.polarity, at, runId: inp.runId, note: e.note, source: e.source, dedupeKey: webDedupeKey(e.source.url, claimId) };
   });
 

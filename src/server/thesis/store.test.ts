@@ -7,6 +7,7 @@ import { newPglite, pgliteDb } from "../testing/pglite.js";
 import { ThesisConflictError, ThesisStoreError, thesisStore, type RevisionWrite, type ThesisStore } from "./store.js";
 import { MemoryThesisStore } from "./store-memory.js";
 import { PgThesisStore } from "./store-pg.js";
+import { mergeQueue } from "../queue/merge.js";
 
 // Store parity: one scenario through MemoryThesisStore and PgThesisStore (031/032 thesis migrations on PGlite, applied
 // by db/migrate.ts). The assertions run against both, then their outputs must match call for call.
@@ -107,7 +108,8 @@ async function scenario(s: ThesisStore): Promise<Record<string, unknown>> {
   await expect(s.setClaimCheck("c1", { status: "triggered", checkedAt: t(4), lastValue: 1 })).rejects.toThrow();
   expect((await s.listClaims("t1", { live: true })).map((c) => c.status)).toEqual(["supported", "clear", "unknown"]);
 
-  // Alert marks: a break is pending until marked; unknown keeps the mark, a heal clears it so the next break is new.
+  // Alert marks: a break is pending until marked; unknown keeps the mark; a heal clears it only 6 h after the alert
+  // (ALERT_COOLDOWN_MS), so a claim flapping at its level is one alerted break until then.
   expect(await s.pendingAlerts("t1")).toEqual([]);
   await s.setClaimCheck("c3", { status: "contradicted", checkedAt: t(3), lastValue: 59000 });
   put("pending", await s.pendingAlerts("t1"));
@@ -121,7 +123,14 @@ async function scenario(s: ThesisStore): Promise<Record<string, unknown>> {
   await s.setClaimCheck("c3", { status: "contradicted", checkedAt: t(3), lastValue: 59000 });
   expect(await s.pendingAlerts("t1")).toEqual([]);
   await s.setClaimCheck("c3", { status: "supported", checkedAt: t(3), lastValue: 61000 });
-  await s.setClaimCheck("c3", { status: "contradicted", checkedAt: t(3), lastValue: 59000 });
+  await s.setClaimCheck("c3", { status: "contradicted", checkedAt: t(8), lastValue: 59000 }); // 5 h: still the alerted break
+  expect(await s.pendingAlerts("t1")).toEqual([]);
+  await s.setClaimCheck("c3", { status: "supported", checkedAt: t(9), lastValue: 61000 }); // healed 6 h after the alert
+  await s.setClaimCheck("c3", { status: "contradicted", checkedAt: t(9), lastValue: 59000 });
+  expect((await s.pendingAlerts("t1")).map((c) => c.id)).toEqual(["c3"]);
+  expect(await s.markAlerted("c3", "contradicted", t(9))).toBe(true);
+  await s.setClaimCheck("c3", { status: "supported", checkedAt: t(10), lastValue: 61000 });
+  await s.setClaimCheck("c3", { status: "contradicted", checkedAt: t(15), lastValue: 59000 }); // a break straight out of a heal, 6 h on
   expect((await s.pendingAlerts("t1")).map((c) => c.id)).toEqual(["c3"]);
   await s.setClaimCheck("c3", { status: "unknown", checkedAt: t(3), lastValue: null });
 
@@ -201,6 +210,42 @@ async function scenario(s: ThesisStore): Promise<Record<string, unknown>> {
   await s.appendRevision(write({ revision: rev("t6", 5, { at: t(17), stance: "neutral", author: "operator", runId: null }), retireClaimIds: ["i6"] }));
   expect((await brief(t(0))).map((c) => [c[0], c[1]])).toEqual([["revised", "t6"], ["invalidated", "t1"], ["revised", "t1"]]);
   put("changes.healed", await s.recentChanges(t(0)));
+
+  // A data gap does not start a new break: contradicted 01:00, dismissed 02:00, unknown 03:00 (recheck writes no row),
+  // contradicted again 03:15 (a fresh contradicts row) → still the 01:00 break, and the queue item stays dismissed.
+  // A heal (a confirms row) within the 6 h cooldown is the same break too (a claim flapping at its level); a heal
+  // and a contradicts row 6 h or more after the break's start date a new one.
+  const d2 = (hm: string) => `2026-11-02T${hm}:00.000Z`;
+  const tapeRow = (id: string, polarity: "confirms" | "contradicts", at: string): LedgerEvidence => ({
+    id, thesisId: "t7", claimId: "c7", kind: "tape", polarity, at, runId: null, note: "x", dedupeKey: `tape:c7:${polarity}:${at}`, source: { value: 59000, source: { label: "hyperliquid" }, ts: at },
+  });
+  const DOGE: ThesisSubject = { kind: "asset", key: "DOGE" };
+  await s.create({ id: "t7", subject: DOGE }, write({ revision: rev("t7", 1, { at: d2("00:00") }), addClaims: [claim("c7", "t7", 1), claim("i7", "t7", 1, "invalidation")] }));
+  await s.appendEvidence(tapeRow("e20", "contradicts", d2("01:00")));
+  await s.setClaimCheck("c7", { status: "contradicted", checkedAt: d2("01:00"), lastValue: 59000 });
+  await s.setClaimCheck("c7", { status: "unknown", checkedAt: d2("03:00"), lastValue: null });
+  await s.appendEvidence(tapeRow("e21", "contradicts", d2("03:15")));
+  await s.setClaimCheck("c7", { status: "contradicted", checkedAt: d2("03:15"), lastValue: 59000 });
+  const gap = (await s.recentChanges(d2("00:00"))).filter((c) => c.thesisId === "t7");
+  put("changes.gap", gap);
+  expect(gap.map((c) => [c.kind, c.claimId, c.at])).toEqual([["contradicted", "c7", d2("01:00")]]);
+  const queue = mergeQueue({
+    day: "2026-11-02", now: new Date(d2("04:00")), cap: 8, guest: false, triage: { ok: [] }, thesis: { ok: gap }, records: [], opportunities: { ok: [] }, radar: { ok: [] },
+    novelty: { ok: [] }, rules: { ok: [] }, definitions: { ok: [] }, dismissals: [{ day: "2026-11-02", coin: "DOGE", dismissedAt: d2("02:00") }],
+  });
+  expect(queue.items.map((i) => [i.coin, i.state])).toEqual([["DOGE", "dismissed"]]);
+  // A break that started before the window is not a change inside it.
+  expect((await s.recentChanges(d2("02:00"))).filter((c) => c.thesisId === "t7")).toEqual([]);
+  await s.appendEvidence(tapeRow("e22", "confirms", d2("04:00")));
+  await s.setClaimCheck("c7", { status: "supported", checkedAt: d2("04:00"), lastValue: 61000 });
+  await s.appendEvidence(tapeRow("e23", "contradicts", d2("05:00")));
+  await s.setClaimCheck("c7", { status: "contradicted", checkedAt: d2("05:00"), lastValue: 59000 });
+  expect((await s.recentChanges(d2("00:00"))).filter((c) => c.thesisId === "t7").map((c) => c.at)).toEqual([d2("01:00")]);
+  await s.appendEvidence(tapeRow("e24", "confirms", d2("07:00")));
+  await s.setClaimCheck("c7", { status: "supported", checkedAt: d2("07:00"), lastValue: 61000 });
+  await s.appendEvidence(tapeRow("e25", "contradicts", d2("07:15")));
+  await s.setClaimCheck("c7", { status: "contradicted", checkedAt: d2("07:15"), lastValue: 59000 });
+  expect((await s.recentChanges(d2("00:00"))).filter((c) => c.thesisId === "t7").map((c) => c.at)).toEqual([d2("07:15")]);
 
   // Two creates for one free subject at once: exactly one wins, the other is a conflict, one thesis is open.
   const SOL: ThesisSubject = { kind: "asset", key: "SOL" };

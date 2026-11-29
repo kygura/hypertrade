@@ -135,15 +135,30 @@ describe("recheckOpenTheses", () => {
     expect(h.sent).toHaveLength(1);
   });
 
-  test("contradicted → supported → contradicted is two breaks: two pushes in total", async () => {
+  test("a claim flapping at its level pushes once per 6 h cooldown, not on every alternate pass", async () => {
     const h = await harness();
     await recheckOpenTheses(h.deps);
-    for (const mark of [58000, 58000, 61000, 61000, 58000, 58000]) {
-      h.tape.mark = mark;
+    // 8 h of 15-minute passes alternating contradicted / supported, starting at T0 + 15 min.
+    for (let i = 0; i < 32; i++) {
+      h.tape.mark = i % 2 === 0 ? 58000 : 61000;
       h.tick();
       await recheckOpenTheses(h.deps);
+      if (i === 22) expect(h.sent).toHaveLength(1); // T0 + 5h45: break, heal, break … within 6 h of the push
     }
+    // The heal at or after 6 h since the push clears the mark; the next break is pushed again.
     expect(h.sent.map((a) => a.title)).toEqual(["Thesis claim broke: BTC", "Thesis claim broke: BTC"]);
+  });
+
+  test("a break that heals and breaks again after the cooldown is a second push", async () => {
+    const h = await harness();
+    await recheckOpenTheses(h.deps);
+    const pass = async (mark: number, n = 1) => {
+      for (let i = 0; i < n; i++) (h.tape.mark = mark, h.tick(), await recheckOpenTheses(h.deps));
+    };
+    await pass(58000); // push 1
+    await pass(61000, 24); // healed for 6 h
+    await pass(58000);
+    expect(h.sent).toHaveLength(2);
   });
 
   test("one thesis failing does not stop the others", async () => {

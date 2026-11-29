@@ -47,6 +47,16 @@ describe("thesis MCP tools", () => {
     expect(await store.list()).toEqual([]);
   });
 
+  test("a refused revision fetches no URL", async () => {
+    const fetched: string[] = [];
+    const { run, store } = tools(async (u) => (fetched.push(...u), new Map()));
+    await expect(run("thesis_revise", rev({ addClaims: [{ ...inv, kind: "claim" }] }))).rejects.toThrow(/no_invalidation/);
+    await expect(run("thesis_revise", rev({ evidence: [{ claimRef: 3, polarity: "confirms", source: { url: "https://example.com/a", title: "A" } }] }))).rejects.toThrow(/bad_claim_ref/);
+    await expect(run("thesis_revise", rev({ retireClaimIds: ["ghost"] }))).rejects.toThrow(/retire_not_live/);
+    expect(fetched).toEqual([]);
+    expect(await store.list()).toEqual([]);
+  });
+
   test("a revise that lost a race is a ToolInputError naming the conflict, so the agent re-reads and retries", async () => {
     const { run, store } = tools();
     const both = await Promise.allSettled([run("thesis_revise", rev()), run("thesis_revise", rev({ key: "eth" }))]);

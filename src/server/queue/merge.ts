@@ -66,7 +66,7 @@ export function opportunityPart(o: Opportunity, dayStart: Date): QueuePart | nul
   return {
     source: "opportunity", ref: o.id, direction: o.direction, reason: clip(`${o.setupKind} ${o.direction} · ${o.status}${net}`), score: 1,
     thesis: definitionForKind(o.setupKind, o.direction)?.id ?? null,
-    at: isoOf(ms(o.createdAt)), actedAt: decided ? isoOf(ms(o.statusChangedAt)) : null, href: `/feed?id=${encodeURIComponent(o.id)}`,
+    at: isoOf(ms(o.createdAt)), actedAt: decided ? isoOf(ms(o.statusChangedAt)) : null, href: coinHref(o.coin),
   };
 }
 

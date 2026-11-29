@@ -1,7 +1,8 @@
 import type { LedgerClaim, LedgerEvidence, LedgerThesis, LedgerThesisStatus, ThesisRevision, ThesisSubject } from "../../shared/thesisLedger.js";
 import {
-  alertHealed,
   applyCheck,
+  breakStart,
+  clearsAlertMark,
   isAlertStatus,
   byChangeNewest,
   byUpdatedNewest,
@@ -96,8 +97,9 @@ export class MemoryThesisStore implements ThesisStore {
   async setClaimCheck(claimId: string, check: ClaimCheck) {
     const i = this.claims.findIndex((c) => c.id === claimId);
     if (i < 0) return null;
+    const prev = this.claims[i]!.status;
     this.claims[i] = applyCheck(this.claims[i]!, check);
-    if (alertHealed(this.claims[i]!.status)) this.alerted.delete(claimId);
+    if (clearsAlertMark(prev, this.claims[i]!.status, this.alerted.get(claimId) ?? null, this.claims[i]!.checkedAt!)) this.alerted.delete(claimId);
     return clone(this.claims[i]!);
   }
 
@@ -140,10 +142,16 @@ export class MemoryThesisStore implements ThesisStore {
     }
     for (const c of this.claims) {
       if (c.retiredRev !== null || (c.status !== "contradicted" && c.status !== "triggered")) continue;
-      // The latest flip into a break inside the window (a break healed and broken again has two).
-      const flip = this.evidence.filter((e) => e.claimId === c.id && e.kind === "tape" && e.polarity === "contradicts" && Date.parse(e.at) >= from).reduce<LedgerEvidence | null>((m, e) => (!m || Date.parse(e.at) >= Date.parse(m.at) ? e : m), null);
+      // When the current break started (breakStart): a gap through unknown or a heal inside the cooldown is the same break.
+      const at = breakStart(
+        this.evidence
+          .map((e, seq) => ({ e, seq }))
+          .filter(({ e }) => e.claimId === c.id && e.kind === "tape")
+          .sort((a, b) => Date.parse(a.e.at) - Date.parse(b.e.at) || a.seq - b.seq)
+          .map(({ e }) => e),
+      );
       const t = this.theses.get(c.thesisId);
-      if (flip && t) out.push({ kind: c.status === "triggered" ? "triggered" : "contradicted", thesisId: t.id, subject: t.subject, at: flip.at, stance: t.stance, from: null, claimId: c.id, check: c.check, value: c.lastValue });
+      if (at !== null && Date.parse(at) >= from && t) out.push({ kind: c.status === "triggered" ? "triggered" : "contradicted", thesisId: t.id, subject: t.subject, at, stance: t.stance, from: null, claimId: c.id, check: c.check, value: c.lastValue });
     }
     for (const r of this.revisions) {
       if (r.author !== "agent" || r.rev < 2 || Date.parse(r.at) < from) continue;
