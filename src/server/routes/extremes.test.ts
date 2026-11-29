@@ -35,7 +35,7 @@ async function snapshots(store: MemoryPlatformStore, markAt: (t: number) => numb
 const flushBars = (): Candle[] =>
   Array.from({ length: 80 }, (_, i) => ({ t: NOW.getTime() - (80 - i) * HOUR, T: NOW.getTime() - (79 - i) * HOUR - 1, o: 110, c: 110, h: 80 - i === 22 ? 120 : 111, l: 80 - i === 20 ? 97 : 109, v: 1 }));
 
-async function setup(mark: number | null = 100, opts: { store?: MemoryPlatformStore; publish?: ExtremesRouteDeps["publish"]; now?: Date; candles?: ExtremesRouteDeps["candles"]; env?: Record<string, string> } = {}) {
+async function setup(mark: number | null = 100, opts: { store?: MemoryPlatformStore; publish?: ExtremesRouteDeps["publish"]; now?: Date; candles?: ExtremesRouteDeps["candles"]; env?: Record<string, string>; onVerdict?: ExtremesRouteDeps["onVerdict"] } = {}) {
   const store = opts.store ?? new MemoryPlatformStore();
   await store.insertExtremeEvent({ event: ev("SOL"), delivery: "woken", verdict: null, verdictAt: null, verdictMark: null, opportunityId: null });
   await store.insertExtremeEvent({ event: ev("ETH", { ts: "2026-11-01T00:00:00.000Z" }), delivery: "pushed", verdict: null, verdictAt: null, verdictMark: null, opportunityId: null });
@@ -50,6 +50,7 @@ async function setup(mark: number | null = 100, opts: { store?: MemoryPlatformSt
     publish: opts.publish,
     candles: opts.candles,
     env: opts.env ?? {},
+    onVerdict: opts.onVerdict,
   });
   const post = (b: unknown) => app.request("/verdict", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) });
   return { store, sent, marks, app, post };
@@ -66,6 +67,14 @@ describe("POST /extremes/verdict", () => {
     }
     expect((await store.latestExtreme("oi_flush|SOL|long"))!.verdict).toBeNull();
     expect(sent).toEqual([]);
+  });
+
+  test("every stored verdict reaches onVerdict once; a hook that throws changes nothing in the answer", async () => {
+    const seen: string[] = [];
+    const { post } = await setup(100, { onVerdict: async (r) => (seen.push(`${r.event.coin}:${r.verdict!.stance}`), Promise.reject(new Error("ledger down"))) });
+    expect((await post({ ...take, stance: "pass" })).status).toBe(200);
+    expect((await post({ ...take, stance: "pass" })).status).toBe(409);
+    expect(seen).toEqual(["SOL:pass"]);
   });
 
   test("unknown key 404, already answered 409", async () => {

@@ -106,6 +106,19 @@ describe("thesis checks", () => {
     bad(ThesisCheckSchema, { kind: "metric_threshold", series: "x; drop", op: "<", value: 1 });
     bad(ThesisCheckSchema, { kind: "oi_change", asset: "SOL", window_h: 24, op: ">", pct: 5, extra: 1 });
   });
+  test("tape-window kinds parse; malformed ones are refused", () => {
+    ok(ThesisCheckSchema, { kind: "oi_change", asset: "SOL", window_h: 72, op: ">=", pct: 10, price_dir: "up" });
+    ok(ThesisCheckSchema, { kind: "price_held", asset: "HYPE", op: ">", level: 42, window_h: 12 });
+    ok(ThesisCheckSchema, { kind: "vs_btc", asset: "ETH", window_h: 72, op: ">", pct: 5 });
+    ok(ThesisCheckSchema, { kind: "funding_z", asset: "BTC", lookback_h: 336, op: ">=", z: 2 });
+    ok(ThesisCheckSchema, { kind: "liquidations", asset: "SOL", side: "short", window_h: 24, op: ">", usd: 5_000_000 });
+    bad(ThesisCheckSchema, { kind: "oi_change", asset: "SOL", window_h: 72, op: ">=", pct: 10, price_dir: "flat" });
+    bad(ThesisCheckSchema, { kind: "price_held", asset: "HYPE", op: ">", level: 0, window_h: 12 });
+    bad(ThesisCheckSchema, { kind: "funding_z", asset: "BTC", lookback_h: 12, op: ">=", z: 2 });
+    bad(ThesisCheckSchema, { kind: "liquidations", asset: "SOL", side: "both", window_h: 24, op: ">", usd: 1 });
+    bad(ThesisCheckSchema, { kind: "liquidations", asset: "SOL", side: "long", window_h: 24, op: ">", usd: -1 });
+    bad(ThesisCheckSchema, { kind: "vs_btc", asset: "ETH", window_h: 0, op: ">", pct: 5 });
+  });
   test("claim carries an optional sourced evidence claim", () => {
     const claim = {
       kind: "claim",

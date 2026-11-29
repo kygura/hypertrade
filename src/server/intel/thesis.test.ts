@@ -117,6 +117,123 @@ describe("evaluateCheck", () => {
   });
 });
 
+// ------------------------------------------------------- tape-window checks
+
+const HR = 3600_000;
+const T = Date.parse(NOW);
+const isoT = (t: number) => new Date(t).toISOString();
+/** Hourly closes keyed by close time; vals[0] closes at `end`, vals[1] an hour earlier, … (undefined = missing bar). */
+const closesOf = (vals: Array<number | undefined>, end = T): Record<number, number> =>
+  Object.fromEntries(vals.flatMap((c, i) => (c === undefined ? [] : [[end - i * HR, c]])));
+const rep = <V>(n: number, v: V) => Array.from({ length: n }, () => v);
+
+describe("evaluateCheck: tape-window kinds", () => {
+  const held = (vals: Array<number | undefined>, now = NOW) => data({ now, closes: { HYPE: closesOf(vals) } });
+  const candle = { label: "candles 1h", url: "/markets/HYPE" };
+  test.each([
+    ["every close above → supported (worst close)", { op: ">", level: 42 }, [45, 44, 46, ...rep(9, 45)], NOW, "supported", 44, T - HR],
+    ["one close at/below → contradicted", { op: ">", level: 42 }, [45, 45, 45, 45, 45, 41, ...rep(6, 45)], NOW, "contradicted", 41, T - 5 * HR],
+    ["boundary: worst close equal to the level fails >", { op: ">", level: 42 }, [42, ...rep(11, 45)], NOW, "contradicted", 42, T],
+    ["boundary: worst close equal to the level passes >=", { op: ">=", level: 42 }, [42, ...rep(11, 45)], NOW, "supported", 42, T],
+    ["below: every close under", { op: "<", level: 50 }, [49, ...rep(11, 45)], NOW, "supported", 49, T],
+    ["below: one close above", { op: "<", level: 50 }, [45, 51, ...rep(10, 45)], NOW, "contradicted", 51, T - HR],
+    ["a missing bar → unknown", { op: ">", level: 42 }, [45, 45, undefined, ...rep(9, 45)], NOW, "unknown", 45, T],
+    ["a missing bar does not hide a break", { op: ">", level: 42 }, [45, undefined, 40, ...rep(9, 45)], NOW, "contradicted", 40, T - 2 * HR],
+    ["stale: the last 3 hours not synced → unknown", { op: ">", level: 42 }, [undefined, undefined, undefined, ...rep(9, 45)], NOW, "unknown", 45, T - 3 * HR],
+    ["mid-hour: reads up to the last full hour", { op: ">", level: 42 }, rep(12, 45), isoT(T + 13 * 60_000), "supported", 45, T],
+  ] as const)("price_held: %s", (_n, c, vals, now, status, value, ts) => {
+    const r = evaluateCheck({ kind: "price_held", asset: "HYPE", window_h: 12, ...c }, held([...vals], now));
+    expect(r).toEqual({ status, evidence: { value, source: candle, ts: isoT(ts) } });
+  });
+  test("price_held: no candles for the coin → unknown without evidence", () => {
+    expect(evaluateCheck({ kind: "price_held", asset: "SOL", op: ">", level: 1, window_h: 12 }, held(rep(12, 45)))).toEqual({ status: "unknown" });
+    expect(evaluateCheck({ kind: "price_held", asset: "HYPE", op: ">", level: 1, window_h: 12 }, data())).toEqual({ status: "unknown" });
+  });
+
+  // ETH +10% and BTC +3% over 72h → +7 points.
+  const rel = (eth: Record<number, number>, btc: Record<number, number> = { [T - 72 * HR]: 100, [T]: 103 }) => data({ closes: { ETH: eth, BTC: btc } });
+  const ethUp = { [T - 72 * HR]: 100, [T]: 110 };
+  test.each([
+    ["outperforms → supported", ">", 5, ethUp, undefined, "supported", 7],
+    ["underperformance claim → contradicted", "<", 0, ethUp, undefined, "contradicted", 7],
+    ["boundary: equal fails >", ">", 7, ethUp, undefined, "contradicted", 7],
+    ["boundary: equal passes >=", ">=", 7, ethUp, undefined, "supported", 7],
+    ["BTC missing → unknown", ">", 5, ethUp, {}, "unknown", null],
+    ["window start missing → unknown", ">", 5, { [T]: 110 }, undefined, "unknown", null],
+    ["stale: no close at the last full hour → unknown", ">", 5, { [T - 72 * HR]: 100, [T - HR]: 110 }, undefined, "unknown", null],
+  ] as const)("vs_btc: %s", (_n, op, pct, eth, btc, status, value) => {
+    const r = evaluateCheck({ kind: "vs_btc", asset: "ETH", window_h: 72, op, pct }, rel(eth, btc));
+    expect(r).toEqual(value === null ? { status } : { status, evidence: { value, source: { label: "candles 1h", url: "/markets/ETH" }, ts: NOW } });
+  });
+
+  // 48 prior hourly rows alternating 1.0e-4 / 1.2e-4: median 1.1e-4, MAD 1e-5 → sigma 1.4826e-5; the latest sits at z = 3.
+  const sigma = 1e-5 * 1.4826;
+  const fundingRows = (n: number, lastAgoH = 0, lastRate = 0.00011 + 3 * sigma) => [
+    ...Array.from({ length: n }, (_, i) => ({ t: T - (lastAgoH + n - i) * HR, rate: i % 2 ? 0.00012 : 0.0001 })),
+    { t: T - lastAgoH * HR, rate: lastRate },
+  ];
+  test.each([
+    ["crowded → supported", ">=", 2, fundingRows(48), "supported", 3],
+    ["not that extreme → contradicted", ">", 4, fundingRows(48), "contradicted", 3],
+    ["boundary: equal passes >=", ">=", 3, fundingRows(48), "supported", 3],
+    ["boundary: equal fails >", ">", 3, fundingRows(48), "contradicted", 3],
+    ["negative-z claim → contradicted", "<", -2, fundingRows(48), "contradicted", 3],
+    ["too few prior rows → unknown", ">=", 2, fundingRows(10), "unknown", null],
+    ["stale: latest row 4h old → unknown", ">=", 2, fundingRows(48, 4), "unknown", null],
+    ["no rows → unknown", ">=", 2, [], "unknown", null],
+  ] as const)("funding_z: %s", (_n, op, z, rows, status, value) => {
+    const r = evaluateCheck({ kind: "funding_z", asset: "BTC", lookback_h: 48, op, z }, data({ funding: { BTC: [...rows] } }));
+    expect(r).toEqual(value === null ? { status } : { status, evidence: { value, source: { label: "funding history", url: "/markets/BTC" }, ts: NOW } });
+  });
+  test("funding_z: a coin without funding rows is unknown", () => {
+    expect(evaluateCheck({ kind: "funding_z", asset: "SOL", lookback_h: 48, op: ">", z: 1 }, data({ funding: { BTC: fundingRows(48) } }))).toEqual({ status: "unknown" });
+  });
+
+  // 15-min Coinalyze bars of 100k each; `fromH`/`toH` hours ago bound them.
+  const liqRows = (fromH: number, toH: number) => {
+    const out: Array<{ t: number; usd: number }> = [];
+    for (let t = T - fromH * HR; t <= T - toH * HR; t += 15 * 60_000) out.push({ t, usd: 100_000 });
+    return out;
+  };
+  const full = liqRows(25, 0.25); // 96 bars inside the 24h window → 9.6M
+  test.each([
+    ["above → supported", ">", 5e6, full, "supported", 9_600_000],
+    ["below claim → contradicted", "<", 5e6, full, "contradicted", 9_600_000],
+    ["boundary: equal fails >", ">", 9.6e6, full, "contradicted", 9_600_000],
+    ["boundary: equal passes >=", ">=", 9.6e6, full, "supported", 9_600_000],
+    ["stale rows: an above already met stays supported", ">", 5e6, liqRows(25, 3), "supported", 8_500_000],
+    ["stale rows: a below cannot be confirmed → unknown", "<", 2e7, liqRows(25, 3), "unknown", 8_500_000],
+    ["rows only for the last 6h: a below already broken → contradicted", "<", 1e6, liqRows(6, 0.25), "contradicted", 2_400_000],
+    ["rows only for the last 6h: an above not yet met → unknown", ">", 5e6, liqRows(6, 0.25), "unknown", 2_400_000],
+  ] as const)("liquidations: %s", (_n, op, usd, rows, status, value) => {
+    const r = evaluateCheck({ kind: "liquidations", asset: "SOL", side: "long", window_h: 24, op, usd }, data({ liqs: { "SOL|long": rows } }));
+    expect(r).toEqual({ status, evidence: { value, source: { label: "coinalyze liquidations" }, ts: isoT(rows.at(-1)!.t) } });
+  });
+  test("liquidations: no rows for the coin or side → unknown, never contradicted", () => {
+    const d = data({ liqs: { "SOL|long": full, "ETH|short": [] } });
+    expect(evaluateCheck({ kind: "liquidations", asset: "SOL", side: "short", window_h: 24, op: "<", usd: 1 }, d)).toEqual({ status: "unknown" });
+    expect(evaluateCheck({ kind: "liquidations", asset: "ETH", side: "short", window_h: 24, op: "<", usd: 1 }, d)).toEqual({ status: "unknown" });
+    expect(evaluateCheck({ kind: "liquidations", asset: "BTC", side: "long", window_h: 24, op: "<", usd: 1 }, data())).toEqual({ status: "unknown" });
+  });
+
+  // data(): HYPE OI +20% over 24h while price went 100 → 40 (−60%).
+  test.each([
+    ["OI up with price down → supported", "down", ">", 5, "supported"],
+    ["OI up but price not up → contradicted", "up", ">", 5, "contradicted"],
+    ["price direction right but OI threshold missed → contradicted", "down", ">", 25, "contradicted"],
+    ["boundary: OI equal to the threshold passes >=", "down", ">=", 20, "supported"],
+  ] as const)("oi_change with price_dir: %s", (_n, price_dir, op, pct, status) => {
+    const r = evaluateCheck({ kind: "oi_change", asset: "HYPE", window_h: 24, op, pct, price_dir }, data());
+    expect(r).toEqual({ status, evidence: { value: "OI +20%, price -60%", source: { label: "snapshot", url: "/markets/HYPE" }, ts: at(0.2) } });
+  });
+  test("oi_change with price_dir: no baseline price or stale reading → unknown", () => {
+    const d = data({ prior: { "HYPE|24": snap("HYPE", 24.1, { price: 0 }) } });
+    expect(evaluateCheck({ kind: "oi_change", asset: "HYPE", window_h: 24, op: ">", pct: 5, price_dir: "down" }, d)).toEqual({ status: "unknown" });
+    const stale = data({ current: { HYPE: { price: 40, funding: null, oiUsd: 1_200_000, ts: at(30), source: "snapshot" } }, prior: { "HYPE|24": snap("HYPE", 54, {}) } });
+    expect(evaluateCheck({ kind: "oi_change", asset: "HYPE", window_h: 24, op: ">", pct: 5, price_dir: "down" }, stale).status).toBe("unknown");
+  });
+});
+
 // ---------------------------------------------------------------- with a store
 
 const extraction = {
@@ -173,6 +290,49 @@ describe("loadCheckData", () => {
     expect(d.observations["fng.value"]).toEqual({ value: 72, ts: at(2) });
   });
 
+  test("candles, funding and liquidations load once per asset over the longest window", async () => {
+    const { deps } = setup();
+    const calls: string[] = [];
+    deps.candles1h = async (coin, from, to) => {
+      calls.push(`candles ${coin} ${from.toISOString()} ${to.toISOString()}`);
+      // the bar opened an hour ago closes at NOW; the in-progress bar (open = NOW) is dropped
+      return [{ t: T - 2 * HR, c: 1 }, { t: T - HR, c: 2 }, { t: T, c: 3 }];
+    };
+    deps.funding = async (coin, from) => (calls.push(`funding ${coin} ${from.toISOString()}`), [{ t: T, rate: 0.0001, premium: 0 } as { t: number; rate: number }]);
+    deps.flow = async (asset, metric, since) => {
+      calls.push(`flow ${asset} ${metric} ${since.toISOString()}`);
+      return [
+        { asset, venue: "agg", metric, value: 5, ts: at(1) },
+        { asset, venue: "B", metric, value: 7, ts: at(1) },
+      ];
+    };
+    const d = await loadCheckData(deps, [
+      { kind: "price_held", asset: "HYPE", op: ">", level: 1, window_h: 12 },
+      { kind: "vs_btc", asset: "HYPE", window_h: 72, op: ">", pct: 1 },
+      { kind: "funding_z", asset: "BTC", lookback_h: 48, op: ">", z: 1 },
+      { kind: "liquidations", asset: "SOL", side: "short", window_h: 24, op: ">", usd: 1 },
+    ]);
+    expect(calls.sort()).toEqual([
+      `candles BTC ${at(73)} ${NOW}`,
+      `candles HYPE ${at(73)} ${NOW}`,
+      `flow SOL liq_short_usd ${at(25)}`,
+      `funding BTC ${at(51)}`,
+    ]);
+    expect(d.closes?.HYPE).toEqual({ [T - HR]: 1, [T]: 2 });
+    expect(d.funding?.BTC).toEqual([{ t: T, rate: 0.0001 }]);
+    expect(d.liqs?.["SOL|short"]).toEqual([{ t: T - HR, usd: 5 }]);
+  });
+
+  test("a failing tape loader leaves its check unknown", async () => {
+    const { deps } = setup();
+    deps.candles1h = async () => {
+      throw new Error("db down");
+    };
+    const check = { kind: "price_held", asset: "HYPE", op: ">", level: 1, window_h: 12 } as const;
+    const d = await loadCheckData(deps, [check]);
+    expect(evaluateCheck(check, d)).toEqual({ status: "unknown" });
+  });
+
   test("a failing source leaves its checks unknown instead of throwing", async () => {
     const { deps } = setup();
     deps.observations = async () => {
@@ -190,7 +350,7 @@ describe("extractThesis", () => {
     if (!r.ok) throw new Error(r.error);
     expect(r.extraction.claims).toHaveLength(4);
     expect(r.extraction.wrongIf).toEqual([{ tag: "hypothesis", text: "Unlock recipients sell into strength." }]);
-    expect(r.trace).toMatchObject({ tier: "strong", model: "strong-model", dropped: 1, promptVersion: "thesis.v1" });
+    expect(r.trace).toMatchObject({ tier: "strong", model: "strong-model", dropped: 1, promptVersion: "thesis.v2" });
   });
 
   test("claims and invalidation lines with unsupported numbers or advice are dropped", async () => {

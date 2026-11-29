@@ -105,7 +105,7 @@ export function ResearchCard({
             <span aria-hidden="true">·</span>
             <ClaimAge ts={r.createdAt} />
             {r.asset && (
-              <Button tier="ghost" className="ml-auto" onClick={() => navigate(`/asset/${encodeURIComponent(r.asset!)}`)}>
+              <Button tier="ghost" className="ml-auto" onClick={() => navigate(`/coin/${encodeURIComponent(r.asset!)}`)}>
                 OPEN {r.asset} →
               </Button>
             )}

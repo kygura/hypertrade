@@ -24,6 +24,8 @@ import type { PlatformStore } from "../platform/store.js";
 import { PgPlatformStore } from "../platform/store-pg.js";
 import { getCtxs } from "../routes/hl.js";
 import { MemoryLlmCache } from "../routine/llm.js";
+import { bridgeAgentRecord } from "../thesis/bridge.js";
+import { thesisStore } from "../thesis/store.js";
 import { invalid } from "../routes/intel/http.js";
 import { agentBlockedReason, investigate, NO_PROVIDER, NO_WEB_SEARCH, recordProposal, type AgentDeps } from "./agent.js";
 import { agentStats } from "./agentGrade.js";
@@ -218,7 +220,9 @@ function defaultAgentDeps(env: Record<string, string | undefined> = process.env)
     dailyCap: Math.round(envNum(env.INTEL_LLM_DAILY_CAP, 200)),
     dailyUsd: envNum(env.INTEL_LLM_DAILY_USD, 2),
   };
-  return { llm, now: () => new Date(), dailyCap: agentDailyCap(env), inflight: INFLIGHT };
+  // Records about a coin with an open ledger thesis become evidence on it (thesis/bridge.ts; never opens one).
+  const onRecord = (r: AgentRecord) => bridgeAgentRecord({ store: thesisStore(), now: () => new Date() }, r);
+  return { llm, now: () => new Date(), dailyCap: agentDailyCap(env), inflight: INFLIGHT, onRecord };
 }
 
 /** This process's agent deps (one LLM counter and in-flight set for the routes and the loop). */

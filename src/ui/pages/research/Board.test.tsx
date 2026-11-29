@@ -132,7 +132,7 @@ describe("evidence cell", () => {
           sig("cached", { coin: "BTC", source: "rule", rule, evidence: { ...summary, kind: "study" }, tested: "short", at: NOW - 1000 }),
           sig("fresh", { coin: "SOL", rule, ruleText: "funding z(30) < −1 → long 5d", at: NOW - 2000 }),
           sig("wide", { coin: "ETH", rule, scope: "universe", tested: "short", evidence: { ...summary, kind: "study", verdict: "insufficient" }, at: NOW - 2500 }),
-          sig("bare", { coin: "HYPE", source: "opportunity", direction: "short", href: "/feed?id=x", at: NOW - 3000 }),
+          sig("bare", { coin: "HYPE", source: "opportunity", direction: "short", href: "/coin/HYPE", at: NOW - 3000 }),
         ]),
       ),
     });
@@ -156,7 +156,6 @@ describe("evidence cell", () => {
   test("no rule, no evidence: a muted factual line; source drill and asset links", () => {
     const html = rows();
     expect(html).toContain("no record yet");
-    expect(html).toContain('href="/feed?id=x"');
     expect(html).toContain('href="/coin/HYPE"');
     expect(html).not.toContain('/asset/');
     expect(html).not.toContain("twin");
@@ -178,7 +177,7 @@ const dailyRule: Rule = { asset: UNIVERSE_ASSET, direction: "short", horizonDays
 describe("evidence kinds", () => {
   const board = (signals: BoardSignal[], over: Partial<BoardViewProps> = {}) => render({ board: poll(boardData(signals)), ...over });
   const opp = (over: Partial<BoardSignal> = {}) =>
-    sig("opp", { coin: "HYPE", source: "opportunity", direction: "short", href: "/feed?id=x", evidence: ledger, rule: dailyRule, ruleText: "funding z(90) ≥ 2 → short 7d", scope: "universe", tested: "short", definitionId: "funding_fade", ...over });
+    sig("opp", { coin: "HYPE", source: "opportunity", direction: "short", href: "/coin/HYPE", evidence: ledger, rule: dailyRule, ruleText: "funding z(90) ≥ 2 → short 7d", scope: "universe", tested: "short", definitionId: "funding_fade", ...over });
 
   test("ledger: a fact line with n, clusters, mean and interval in %, no verdict badge or colour", () => {
     const html = board([opp({ rule: null, ruleText: null, tested: null, definitionId: null })]);

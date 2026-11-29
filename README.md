@@ -2,7 +2,7 @@
 
 A personal market terminal and signal platform for crypto perps. It tracks assets, simulates allocation branches against historical data, monitors sector dynamics, and runs an always-on worker that scans Hyperliquid and surfaces ranked setups.
 
-Surfaces: the attention queue (`/queue`, the landing: what deserves a look today; `/coin/:coin`, where to decide on one coin), MOVES (`/moves`: what moved and why), the Research board (`/board`: live signals with their event-study evidence, docs/RESEARCH.md), the platform cockpit (`/feed`) and Terminal (`/terminal`), Intel, Desk, Lab, Analyst, and the hypertrade radar (a scheduled Claude session, twice a day: code scans every live perp on the main and HIP-3 dexes, the session researches what the tape has not priced yet and lands at most 3 dated calls that code prices and grades in `data/radar/`; one ntfy push only when a call lands; the ROUTINE.md runbook was removed on 2026-11-14).
+Surfaces: the attention queue (`/queue`, the landing: what deserves a look today; `/coin/:coin`, where to decide on one coin), MOVES (`/moves`: what moved and why), the Research board (`/board`: live signals with their event-study evidence, docs/RESEARCH.md), Intel, Desk, Lab, Analyst, and the hypertrade radar (a scheduled Claude session, twice a day: code scans every live perp on the main and HIP-3 dexes, the session researches what the tape has not priced yet and lands at most 3 dated calls that code prices and grades in `data/radar/`; one ntfy push only when a call lands; the ROUTINE.md runbook was removed on 2026-11-14).
 
 ## Status
 
@@ -36,23 +36,25 @@ bun run build     # typecheck + vite build
 
 ## Screens
 
-Every route except `/login` renders inside the shell (docs/SPEC.md "UI views" is the contract). The top bar has three cells, one per job (docs/RESEARCH.md "Nav"); each family switches through one `SectionTabs` row. Routes marked hidden are off the nav since 2026-11-11 and still open by URL (docs/TASKS.md).
+Every route except `/login` renders inside the shell (docs/SPEC.md "UI views" is the contract). The top bar has three cells, one per job (docs/RESEARCH.md "Nav"); each family switches through one `SectionTabs` row. The screens that were hidden from the nav since 2026-11-11 are deleted (docs/TASKS.md): their old URLs redirect to the surface that answers the question now.
 
 | Cell | Routes |
 |---|---|
-| QUEUE | `MarketTabs` (QUEUE · MOVES): `/queue` (QUEUE, the landing: one short list merged from moves triage, ready opportunities and radar calls), `/coin/:coin` (the decide page for one coin), `/moves` (MOVES, with the metrics strip under the tabs: why each coin moved). Hidden: `/markets`, `/sectors`, `/state`, `/cycles` (and `/cycles/:coin`). `/markets/:coin` redirects to `/coin/:coin?chart=price`; `/overview` redirects to `/markets`; `/` redirects to `/queue`. |
-| RESEARCH | `LabTabs`: `/board` (BOARD: live signals with their evidence, `?coin=` filter; an old `/?coin=…` redirects here), `/lab/study`, `/lab/catalogue` (RULES), `/lab/rules/:id`, and `/branches`, `/branches/:id`. Hidden: `/lab/search` and `/lab/runs`, `/lab/runs/:runId` (linked from the RULES page), `/lab/pulse`. |
-| TRADE | `TerminalTabs`: `/desk`, `/order`, `/journal`. Hidden: `/feed` (the Cockpit: ranked opportunities, liquidation map, approve/reject, desk kill switch; an old `/?id=…` redirects here), `/terminal` (CHANGES), `/watch`, `/theses`, `/query`, `/asset/:coin`. |
+| QUEUE | `MarketTabs` (QUEUE · MOVES): `/queue` (QUEUE, the landing: one short list merged from moves triage, ready opportunities and radar calls), `/coin/:coin` (the decide page for one coin), `/moves` (MOVES, with the metrics strip under the tabs: why each coin moved). The coin page also carries the thesis ledger panel, the coin's events and its exposure graph. `/htf` is the BTC Vector regime view. Redirects: `/markets/:coin` and `/asset/:coin` and `/cycles/:coin` to `/coin/:coin`; `/markets`, `/sectors`, `/state`, `/cycles` and `/overview` to `/moves`; `/feed` to the coin page when it names a coin, else `/queue`; `/terminal`, `/watch`, `/theses` and `/query` to `/queue`; `/` to `/queue`. |
+| RESEARCH | `LabTabs`: `/board` (BOARD: live signals with their evidence, `?coin=` filter; an old `/?coin=…` redirects here), `/lab/study`, `/lab/catalogue` (RULES), `/lab/rules/:id`, and `/branches`, `/branches/:id`. Off the tab row, linked from the RULES page: `/lab/search`, `/lab/runs`, `/lab/runs/:runId`. `/lab/pulse` redirects to `/lab/catalogue`. |
+| TRADE | `TerminalTabs`: `/desk` (with the desk kill switch), `/order`, `/journal`. Approve and reject live on the coin page's SETUP block. |
 
-Not a cell: the top bar's `ASK` button opens a drawer over the current screen (it carries the coin in view; its full page is `/analyst`, ASK and SIMULATE, with SIMULATE reached from BRANCHES). Hidden, no entry point: the ENGINE console (`EngineTabs`: `/strategies`, `/strategies/:id`, `/decisions`, `/decisions/:id`, `/governor`).
+Not a cell: the top bar's `ASK` button opens a drawer over the current screen (it carries the coin in view; its full page is `/analyst`, ASK and SIMULATE, with SIMULATE reached from BRANCHES). The ENGINE console (`/strategies`, `/decisions`, `/governor` and their drill-ins) is deleted and those paths redirect to `/desk`; the `/api/engine/*` proxy stays for the analyst's engine read tools.
 
 Themes: `hyperdash` (default), `tradexyz` and `hyperion`, switched from the top bar (`src/ui/themes/README.md`).
 
-Confirmations: a plain click for reversible actions; a dialog for anything that places, approves or cancels an order (Desk and Cockpit APPROVE, `/order` place, engine decision approve); a typed word for the kill switches (desk and engine).
+Confirmations: a plain click for reversible actions; a dialog for anything that places, approves or cancels an order (the coin page's APPROVE, Desk APPROVE, `/order` place); a typed word for the desk kill switch.
 
 ## Moves (why each coin moved)
 
-`GET /api/queue` is the attention queue (docs/SPEC.md § Queue): today's one-item-per-coin list merged from moves triage, ready opportunities, radar calls and pushed novelty extremes (catalogue rules and signal definitions in zone are shown on a listed coin), listed up to `MOVES_TRIAGE_DAILY`, strongest first (the rest are counted as `overCap`); `POST /api/queue/:id/dismiss` hides a coin for the UTC day (migration `025_queue_dismissals.sql`). The queue sends no alerts. `GET /api/moves?window=4h|24h|72h` splits each coin's move over the window into BTC beta, ETH-ex-BTC beta, sector-ex-majors beta and a residual (with its z, R², n and estimation window), beside positioning and crowding checks, liquidation proximity, attention facts and the ENTER/FADE condition checklists. `GET /api/moves/:coin?window=` is one coin with its cumulative series, headlines and latest agent record. `/api/moves/triage`, `/api/moves/records`, `/api/moves/records/stats` and `POST /api/moves/:coin/investigate` are the agent watch; `POST /api/moves/:coin/proposal` lands an investigation the scheduled routine researched (claim, layer, direction, falsifier, sources; code stamps, vets, stores and grades it, `trigger: "routine"`), and is the one write the `LAB_API_TOKEN` bearer opens. Formulas, minimum-n rules and layer states: docs/SPEC.md § Moves.
+`GET /api/queue` is the attention queue (docs/SPEC.md § Queue): today's one-item-per-coin list merged from moves triage, ready opportunities, radar calls, pushed novelty extremes and the last 24 h of thesis ledger changes (an invalidation, a broken claim, an agent stance change) (catalogue rules and signal definitions in zone are shown on a listed coin), listed up to `MOVES_TRIAGE_DAILY`, strongest first (the rest are counted as `overCap`); `POST /api/queue/:id/dismiss` hides a coin for the UTC day (migration `025_queue_dismissals.sql`). The queue sends no alerts. `GET /api/moves?window=4h|24h|72h` splits each coin's move over the window into BTC beta, ETH-ex-BTC beta, sector-ex-majors beta and a residual (with its z, R², n and estimation window), beside positioning and crowding checks, liquidation proximity, attention facts and the ENTER/FADE condition checklists. `GET /api/moves/:coin?window=` is one coin with its cumulative series, headlines and latest agent record. `/api/moves/triage`, `/api/moves/records`, `/api/moves/records/stats` and `POST /api/moves/:coin/investigate` are the agent watch; `POST /api/moves/:coin/proposal` lands an investigation the scheduled routine researched (claim, layer, direction, falsifier, sources; code stamps, vets, stores and grades it, `trigger: "routine"`), and is the one write the `LAB_API_TOKEN` bearer opens. Formulas, minimum-n rules and layer states: docs/SPEC.md § Moves.
+
+`GET /api/thesis` lists the thesis ledger (one living thesis per asset or theme, with its head revision and live claims) and `GET /api/thesis/:kind/:key` reads one with its recent revisions and evidence; `POST /api/thesis/:kind/:key/revise` lands a revision from the research routine (the `LAB_API_TOKEN` bearer opens it as author `agent`; `POST /api/thesis/:id/close` is cookie-only). The same operations are the `thesis_read`, `thesis_list` and `thesis_revise` MCP tools. Contract and routine prompt: docs/THESIS.md.
 
 - Runs on live Hyperliquid data. On the always-on server (`bun start`) one background run per closed hour loads 1h candles under 400 of the weight guard's 1000 per minute, so the first answer is `pending` for about 2.5 minutes. On Vercel the table, the triage and the queue's moves source serve the latest run the moves jobs stored (migration `026_moves_runs.sql`, needs `DATABASE_URL`); `reason` says when that run is over 2 h old or none is stored yet. The single-coin route computes inline on both.
 - Layers degrade on their own and say why: OI-drop hours need the scanner's snapshots, news and Elfa need `DATABASE_URL`, liquidation proximity needs the crawler.
@@ -200,7 +202,7 @@ One Bun process (`scripts/server.ts`) serves the API, the built UI and the platf
    - Repository variable `DESK_ENABLED=false`. The desk tick runs inside the worker now; leaving the job on runs two ticks per window.
    - `INTEL_ENABLED` stays as it was.
    - `vercel.json` still schedules collect, lab-collect and backfill on Vercel. Pause the Vercel project after one green day on Railway.
-   - Telegram review links open `/terminal?review=1` (`/?review=1` redirects there).
+   - Telegram review links open `/queue` (an old `/?review=1` redirects there).
 6. **Verify.**
 
    ```bash
@@ -294,7 +296,7 @@ changes.
 team of specialist "scout" agents, answers market questions, proposes and
 manages trades, and alerts you. Code: `src/server/desk/*`,
 `src/server/routes/desk.ts`, `src/ui/pages/Desk.tsx`, `scripts/desk-worker.ts`.
-Needs `db/migrations/003_desk.sql` and any analyst provider key. Approving a proposal on the page opens a confirm dialog (the Cockpit's APPROVE does the same); the kill switch needs the typed word `KILL`, on `/desk` and in the Cockpit header alike (one shared dialog). Resuming entries is a plain confirm.
+Needs `db/migrations/003_desk.sql` and any analyst provider key. Approving a proposal on the page opens a confirm dialog (the coin page's APPROVE does the same); the kill switch needs the typed word `KILL` on `/desk`. Resuming entries is a plain confirm.
 
 **Models.** Anthropic goes first. With an Anthropic key (`ANTHROPIC_API_KEY`
 or `ANALYST_ANTHROPIC_API_KEY`) the PM runs Claude Opus 5.5 at high effort and
@@ -412,7 +414,7 @@ page. All `DESK_*` settings are listed in `.env.example`.
 
 ## Intel (the Terminal)
 
-The Terminal (`/terminal` and `/journal`, `/theses`, `/query`, `/order`, `/watch`, `/asset/:coin`;
+Intel (the coin page's events and exposure blocks, `/journal` and `/order`;
 docs/SPEC.md § Intel) reads `/api/intel/*`. Code: `src/server/intel/*`,
 `src/server/routes/intel/*`. Needs `db/migrations/007_intel.sql` (plus 008, 009 and
 010, see Setup below); LLM features
@@ -448,7 +450,6 @@ Vercel Cron fallback: every intel job stays behind `INTEL_ENABLED`.
 | `INTEL_TG_CHANNELS` | comma-separated public Telegram channels (read via `t.me/s/<channel>`) |
 | `X_BEARER_TOKEN`, `INTEL_X_LIST_ID` | X list timeline ingest; both required |
 | `INTEL_RPC_<CHAIN>` | RPC override for the contract/wallet watcher (`ETHEREUM`, `ARBITRUM`, `BASE`, `OPTIMISM`, `POLYGON`, `BSC`, `AVALANCHE`, `HYPEREVM`); default public RPCs |
-| `DATABASE_URL_READONLY` | read-only Postgres role for `/api/intel/query/run`; default the main connection |
 | `CLAUDE_ROUTINE_URL`, `CLAUDE_ROUTINE_TOKEN` | The push channel: the Fire URL and token of the Claude routine "Hypertrade alerts" (its API trigger). Every alert (ready setups, extremes takes, novelty extremes, platform and desk alerts) fires it once and the Claude app pushes its message to the phone; the extremes job wakes the same routine for research. Unset → nothing is pushed. Setup: `docs/EXTREMES-ROUTINE.md` |
 | `COINALYZE_API_KEY` | Coinalyze flow collector in the collect cron (free key, 40 calls/min); unset → no flow rows and the heatmap's flow status reads `no_source` |
 | `bun run seed:snapshots [--dry-run] [--top N] [COIN ...]` | fills the gaps of `scan_snapshots` on the 15-min grid, about 15 to 20 days back, from Hyperliquid candles, funding and Coinalyze open interest of the Hyperliquid perp (needs `COINALYZE_API_KEY`, `DATABASE_URL`). This is the intraday history the scanner ring, the extremes job and `signals:replay --source snapshots` read. Idempotent; a slot that holds a row is never rewritten. The same seed runs on the schedule (`/api/cron/seed-snapshots` every 15 min, `/api/cron/seed-snapshots/deep` daily; `db/cron/schedule.sql`), so this command is for a first look: `--dry-run` prints the rows it would write and the seeded-to-stored OI ratio per coin (expect about 1) |
@@ -458,31 +459,26 @@ Vercel Cron fallback: every intel job stays behind `INTEL_ENABLED`.
 | `INTEL_DELEV_OI_PCT` | deleveraging detector's OI 6 h drop (of contracts, not USD notional), in %, default 8 |
 | repo var `INTEL_ENABLED` | `true` turns on the workflow's `intel` job |
 
-### How the Terminal works
+### How Intel works
 
-`/terminal` shows what changed since your last look, measured
-against your positions and watchlist: a ranked diff, the alerts and catalysts
-that touch those assets, and a short brief. `/feed` is the Cockpit (phase 8), `/board` the Research board, and
-there is no Overview (`/overview` redirects to `/markets`). Design: `docs/design/terminal.md`. Spec: docs/SPEC.md
-§ Intel. Code: `src/server/intel/*`, `src/server/routes/intel/*`,
-`src/ui/pages/terminal/*`.
+Intel measures what changed against your positions and watchlist: a ranked diff, the alerts and catalysts that touch
+those assets, and a short brief. The brief and alerts reach you as Telegram or push messages whose link opens `/queue`;
+the screens that listed them (`/terminal`, `/watch`, `/theses`, `/query`, `/asset/:coin`) are deleted. `/coin/:coin` carries
+the coin's events and exposure graph, `/board` is the Research board. Design: `docs/design/terminal.md`. Spec: docs/SPEC.md
+§ Intel. Code: `src/server/intel/*`, `src/server/routes/intel/*`, `src/ui/pages/terminal/*` (journal and order).
 
-**Routes.** These share one sub-tab strip (`TerminalTabs`) with the Cockpit at `/feed`:
+**Routes.** These share one sub-tab strip (`TerminalTabs`) with the Desk:
 
 | route | what it does |
 |---|---|
-| `/terminal` | Terminal: brief, alerts, catalysts, exposure, flow heatmap, research. A UI open logs a review. |
-| `/asset/:coin` | One coin: snapshot and flow series with event markers, exposure graph, research. Linked from Terminal rows and the Cockpit detail. |
 | `/journal` | Round trips from the watched address and the Desk paper book, with session, hold time, R, MAE/MFE, per-tag stats and a weekly report. |
-| `/theses` | Paste a thesis. The LLM extracts claims; code checks each against a fixed catalogue. |
-| `/query` | Natural language to a screener DSL over the snapshot store. The DSL is editable; the SQL is shown read-only. |
 | `/order` | Order copilot, preview then confirm (below). |
-| `/watch` | Watches on URLs, EVM contracts and EVM wallets. Changes are summarised and routed to exposed assets only. |
 
-Telegram deep links to `/terminal?review=1` open the Terminal and log a review; `/?review=1` redirects there.
+The server still serves `/api/intel/brief`, `/theses`, `/watches` and `/asset/:coin` (cron, Telegram `/digest`, the watch job and
+the coin page read them); `/api/intel/query/*` (the screener) is removed.
 
 **Positions.** Three sources, unified at read time into one shape. `manual`
-rows live in `intel_positions` and are edited from the Terminal. `hl` is the
+rows live in `intel_positions` (`/api/intel/positions`). `hl` is the
 account at `DESK_WATCH_ADDRESS`, read-only. `desk` is the Desk's paper or
 testnet book. A source that fails is listed in `sources` with its error and
 contributes nothing; the page still loads. The watchlist is `intel_watchlist`
@@ -538,7 +534,7 @@ Environment variables are in the table at the top of this section, which also co
 
 ### Research
 
-The RESEARCH panel on `/terminal` asks one question about a coin (optionally tied to a
+The research ask (`POST /api/intel/research`) asks one question about a coin (optionally tied to a
 flow flag) and returns an explanation, evidence and open questions. Routes:
 `POST /api/intel/research` (`{question, asset?, flagId?}`; 429 at the daily
 limit, 409 while another run is in flight) and `GET /api/intel/research`
@@ -550,7 +546,7 @@ and 45 s per run, and the `INTEL_LLM_DAILY_USD` spend cap. Evidence that cites
 a source and time is `observed`; everything else is a `hypothesis`, and any
 number that is not in the inputs is dropped.
 
-**Narratives.** The NARRATIVES panel on `/sectors` reads each routine sector
+**Narratives.** The narratives read (`/api/intel/narratives`) reads each routine sector
 basket on two clocks from stored snapshots: HTF (7d/30d vs BTC, OI change,
 funding z, and a stage: emerging, expanding, crowded, fading, quiet) and LTF
 (1h/6h/24h price × OI quadrants). Save your own lean (continuation, fade,
@@ -612,16 +608,16 @@ Desk's approval mode does not change this path. Nothing executes autonomously.
 
 ## Strategy engine (optional)
 
-The ENGINE pages (`/strategies`, `/decisions`, `/governor` and their drill-ins) talk to the hyperion core
+The analyst's engine read tools talk to the hyperion core
 through the `/api/engine/*` proxy (`src/server/routes/engine.ts`), which forwards
 to `${ENGINE_URL}/api/strategy/*` with `Authorization: Bearer ${ENGINE_TOKEN}`.
 
 - `ENGINE_URL` — base URL of the hyperion core (e.g. `http://localhost:8080`).
   Unset: the proxy answers `503 { "error": "engine not configured" }` and the
-  pages render their offline state.
+  tools report it offline.
 - `ENGINE_TOKEN` — the core's API bearer token. Optional; omitted when unset.
 
-Approving a decision intent opens a confirm dialog; the engine kill switch on `/governor` needs a typed word and is one-way from this page.
+The ENGINE console pages were deleted (`/strategies`, `/decisions`, `/governor` redirect to `/desk`).
 
 Upstream failures surface as `502 { "error": "engine unreachable" }` (or
 `"engine timeout"` after 10s). Wire types live in

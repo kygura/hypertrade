@@ -94,6 +94,14 @@ export interface AgentDeps {
   /** Coins with a call in flight in this process (the route answers 409). */
   inflight: Set<string>;
   newId?: () => string;
+  /** Every record written with a claim or closed (the thesis ledger bridge, thesis/bridge.ts). Its failure is logged, never thrown. */
+  onRecord?: (r: AgentRecord) => Promise<unknown>;
+}
+
+/** Calls deps.onRecord; a hook that throws is logged and the caller carries on. */
+export async function emitRecord(deps: Pick<AgentDeps, "onRecord">, r: AgentRecord): Promise<void> {
+  if (!deps.onRecord) return;
+  await deps.onRecord(r).catch((e) => console.error(`[moves-agent] record hook ${r.id}:`, e instanceof Error ? e.message : String(e)));
 }
 
 export interface InvestigateInput {
@@ -323,7 +331,9 @@ export async function investigate(deps: AgentDeps, input: InvestigateInput): Pro
       });
       if (!res.ok) return await fail(res.error.startsWith("LLM cap reached") ? "capped" : "failed", res.error);
       const fields = contentFields(buildAgentRecord({ ...rb, id: open.id, model: res.trace.model ?? provider.model }, { out: res.value, seen }));
-      return (await deps.store.updateAgentRecord(open.id, fields, "open")) ?? { ...open, ...fields };
+      const saved = (await deps.store.updateAgentRecord(open.id, fields, "open")) ?? { ...open, ...fields };
+      await emitRecord(deps, saved);
+      return saved;
     } catch (e) {
       return await fail("failed", e instanceof Error ? e.message : String(e));
     }
@@ -365,5 +375,7 @@ export async function recordProposal(deps: AgentDeps, input: { detail: MoveDetai
     { out: proposalOutput(input.proposal), seen: new Map() },
   );
   if (record.status === "failed") return { ok: false, status: 422, error: `${REJECTED_CLAIM} (numbers must come from the move's own facts); nothing stored` };
-  return { ok: true, record: await deps.store.insertAgentRecord(record) };
+  const saved = await deps.store.insertAgentRecord(record);
+  await emitRecord(deps, saved);
+  return { ok: true, record: saved };
 }

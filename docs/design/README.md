@@ -541,7 +541,7 @@ and one `PageContainer` gutter. The cells, left to right (`NAV` in
 |---|---|---|---|---|---|
 | 1 | QUEUE | QUEUE | `≋` | `/queue` | the QUEUE family (`isMarketPath`): `/queue`, `/coin/:coin`, `/moves`; also the hidden `/markets`, `/sectors`, `/state`, `/cycles` |
 | 2 | RESEARCH | RSRCH | `⚗` | `/board` | the RESEARCH family (`isResearchPath`): the board `/board`, `/lab/*` (including `/lab/rules/:id`) and `/branches`, `/branches/:id` |
-| 3 | TRADE | TRADE | `◉` | `/desk` | the TRADE family (`isTerminalPath`): `/desk`, `/order`, `/journal`; also the hidden `/feed`, `/terminal`, `/watch`, `/theses`, `/query`, `/asset/:coin` |
+| 3 | TRADE | TRADE | `◉` | `/desk` | the TRADE family (`isTerminalPath`): `/desk`, `/order`, `/journal` |
 
 Each cell groups its routes behind an in-view sub-nav, all `SectionTabs`
 wrappers: QUEUE (`MarketTabs`: QUEUE · MOVES; the `MetricsStrip`, §10.2, sits under
@@ -558,34 +558,21 @@ MARKETS, SECTORS, STATE, CYCLES; SEARCH, RUNS, PULSE; FEED, CHANGES, WATCH, THES
 QUERY. They are `hidden` tabs: off the row, except that a hidden page opened
 by URL shows its own tab, checked. The briefs below still describe them.
 
-There is no Overview page: `/overview` redirects to `/markets`.
+There is no Overview page: `/overview` redirects to `/moves`.
 After login the landing is `/queue`. `/` is no page (`rootRedirect`,
 `src/ui/lib/research.ts`): it redirects to `/queue`; `/?review=1` redirects to
-`/terminal?review=1`, an old Cockpit query on `/` (`id`, `status`, `tier`,
-`liqh`, `liq`) to `/feed` with the query intact, and an old board link
+`/queue`, an old Cockpit query on `/` (`id`, `status`, `tier`,
+`liqh`, `liq`) to `/feed` (which lands on the coin page when the query names a coin, else `/queue`), and an old board link
 `/?coin=…` to `/board?coin=…`. `/login` renders outside the shell entirely.
 Unknown paths redirect to `/queue`.
 
 **TRADE family brief.** The job: what did I do and was I right. The row is
-`DESK · ORDER · JOURNAL`; the rest of this brief describes the full family,
-whose other tabs are hidden (above). Its order was a funnel from intel to act:
-`CHANGES · WATCH · JOURNAL · THESES · QUERY · FEED · ORDER · DESK`
-(`/terminal`, `/watch`, `/journal`, `/theses`, `/query`, `/feed`, `/order`,
-`/desk`; mobile short labels `CHNG · WTCH · JRNL · THES · QRY · FEED · ORDR ·
-DESK`). `SectionTabs` has no group separator, so the order alone carries the
-split. The Cockpit lives at `/feed`: FEED is its tab, not a cell. The
-Cockpit feed items (opportunities, with a status machine and cost vs edge) and
-the Terminal change items (a materiality-ranked diff, no status machine) stay
-two separate lists; the family shares only the tab bar, the coin drill
-(`/asset/:coin` under the CHANGES tab, with `CHART →` to `/markets/:coin`; the
-Cockpit detail links to both, and to the board filtered by coin as
-EVIDENCE) and the action path (Level 2 dialogs and the
-shared kill switch, §7). `/asset/:coin` back links read `← CHANGES`. Tab
-detail: docs/design/terminal.md §1.
-
-**ENGINE brief.** The job: operate the external Hyperion strategy engine.
-Its three views switch through `EngineTabs`, a `SectionTabs` over
-`STRATEGIES · DECISIONS · GOVERNOR`; drills render it too (§10.12).
+`DESK · ORDER · JOURNAL`. The Cockpit (`/feed`), the Terminal (`/terminal`, `/watch`,
+`/theses`, `/query`, `/asset/:coin`) and the ENGINE console (`/strategies`, `/decisions`,
+`/governor`) were deleted on 2026-11-29; their paths redirect (docs/TASKS.md). Approval is
+the coin page's SETUP block (Level 2 dialogs and the kill switch, §7); the coin's events
+and exposure graph sit at the bottom of the coin page. Sections of this document and of
+docs/design/terminal.md that describe those screens are history.
 
 ### 5.1 Desktop / mid (≥768px): TopBar, `--topbar-h`, sticky
 
@@ -861,24 +848,17 @@ Route map (`src/ui/App.tsx`). Every route renders inside the shell except
 | Route | View | Brief |
 |---|---|---|
 | `/login` | password gate | §10.1 |
-| `/` | no page: redirects to the landing `/queue` (old Cockpit queries to `/feed`, `/?coin=` to `/board`) | docs/RESEARCH.md "Nav" |
+| `/` | no page: redirects to the landing `/queue` (old Cockpit queries to `/feed` then the coin page or `/queue`, `/?coin=` to `/board`) | docs/RESEARCH.md "Nav" |
 | `/queue` | QUEUE · QUEUE, the landing: what deserves a look today | §10.14 |
 | `/coin/:coin` | QUEUE family: the decide page for one coin | §10.15 |
 | `/board` | RESEARCH · BOARD: live signals with their evidence cell, PULSE, RADAR; `?coin=` filters | docs/RESEARCH.md "Board" |
-| `/feed` | TRADE · FEED (the Cockpit): ranked opportunity feed, liquidation map, detail | docs/design/terminal.md "Cockpit" |
-| `/terminal`, `/journal`, `/theses`, `/query`, `/order`, `/watch` | TRADE tabs (`/terminal` is CHANGES) (`/?review=1` redirects to `/terminal?review=1`) | docs/design/terminal.md §1, §3–§8 |
-| `/asset/:coin` | asset page, a drill-in of CHANGES | docs/design/terminal.md §15.4 |
-| `/overview` | redirects to `/markets` | — |
+| `/journal`, `/order` | TRADE tabs | docs/design/terminal.md §3–§8 |
+| `/feed`, `/terminal`, `/watch`, `/theses`, `/query`, `/asset/:coin`, `/markets/:coin`, `/overview`, `/markets`, `/sectors`, `/state`, `/cycles`, `/strategies*`, `/decisions*`, `/governor`, `/lab/pulse` | deleted; redirect (`RETIRED_ROUTES` in `src/ui/App.tsx`) | docs/TASKS.md |
 | `/moves` | QUEUE · MOVES: why each coin moved (attribution), the moves table, agent records; `?window=`, `?coin=`, `?sector=` | §10.13 |
-| `/markets` | hidden: HL universe. `/markets/:coin` redirects to `/coin/:coin?chart=price` | §10.7 |
-| `/sectors` | MARKET · SECTORS: narratives, mindshare map, rotations, drill-in (one selection drives both panels) | §10.5 |
-| `/state` | MARKET · STATE: MarketState briefing | §10.6 |
-| `/cycles`, `/cycles/:coin` | MARKET · CYCLES: BTC / ETH cycle phases and next-bull-run estimate | §10.10 |
 | `/branches`, `/branches/:id` | RESEARCH · BRANCHES: branch list; editor + results (back link `← BRANCHES`) | §10.3, §10.4; docs/design/chat.md §4 |
 | `/analyst` | ASK full page: read-only analyst and Paths chat (SIMULATE); the header ASK button opens a drawer instead | §10.8, §10.16; docs/design/chat.md |
 | `/desk` | TRADE · DESK: agentic portfolio desk | §10.11 |
-| `/strategies`, `/strategies/:id`, `/decisions`, `/decisions/:id`, `/governor` | ENGINE console | §10.12 |
-| `/lab` → `/lab/search`; `/lab/{study,search,runs,catalogue,pulse}`, `/lab/runs/:runId`, `/lab/rules/:id` | RESEARCH: heuristic research | §10.9 |
+| `/lab` → `/lab/search`; `/lab/{study,search,runs,catalogue}`, `/lab/runs/:runId`, `/lab/rules/:id` | RESEARCH: heuristic research | §10.9 |
 
 Every view gets: purpose, mobile layout, desktop layout, components with
 data fields, states, interactions.

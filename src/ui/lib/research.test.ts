@@ -33,8 +33,8 @@ describe("signalBlocks", () => {
 });
 
 describe("rootRedirect: old `/` queries", () => {
-  test("review=1 → the Terminal review; any Cockpit param → /feed with the query intact", () => {
-    expect(rootRedirect("?review=1")).toBe("/terminal?review=1");
+  test("review=1 → the queue; any Cockpit param → /feed with the query intact", () => {
+    expect(rootRedirect("?review=1")).toBe("/queue");
     expect(rootRedirect("?id=abc")).toBe("/feed?id=abc");
     expect(rootRedirect("?status=ready&tier=2")).toBe("/feed?status=ready&tier=2");
     expect(rootRedirect("?liq=ETH&liqh=6&coin=ETH")).toBe("/feed?liq=ETH&liqh=6&coin=ETH");

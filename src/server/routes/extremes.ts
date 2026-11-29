@@ -18,6 +18,8 @@ import { dbPlatformContext, getPlatformContext, MAX_MID_AGE_SEC, type PlatformCo
 import { extremesReadyTtlMin } from "../platform/opportunity.js";
 import type { PlatformStore } from "../platform/store.js";
 import { PgPlatformStore } from "../platform/store-pg.js";
+import { bridgeExtremeVerdict } from "../thesis/bridge.js";
+import { thesisStore } from "../thesis/store.js";
 import { capped, type LabLease } from "./cron.js";
 import { body, failure, invalid } from "./intel/http.js";
 import { fetchCandles } from "../../shared/hl-client.js";
@@ -125,6 +127,8 @@ export interface ExtremesRouteDeps {
   /** Every write of a take's opportunity (default: the process bus, which only the always-on server subscribes to). */
   publish?: (o: Opportunity, change: "created" | "status") => void;
   env?: Record<string, string | undefined>;
+  /** Every stored verdict (the thesis ledger bridge, thesis/bridge.ts). Its failure is logged, never answered. */
+  onVerdict?: (r: ExtremeRecord) => Promise<unknown>;
 }
 
 let dbCtx: PlatformContext | null = null;
@@ -147,6 +151,8 @@ const defaultExtremesDeps = (): ExtremesRouteDeps => ({
   now: () => new Date(),
   candles: (coin, now) => fetchCandles(coin, "1h", now - PRICING_LOOKBACK_MS, now),
   publish: (opportunity, change) => bus.publish("opportunity", { opportunity, change }),
+  // A verdict about a coin with an open ledger thesis becomes neutral evidence on it (never opens one).
+  onVerdict: (r) => bridgeExtremeVerdict({ store: thesisStore(), now: () => new Date() }, r),
 });
 
 const ListQuerySchema = z.object({ days: z.coerce.number().int().min(1).max(30).default(7) }).strict();
@@ -223,6 +229,7 @@ export function extremesRoutes(deps: ExtremesRouteDeps = defaultExtremesDeps()) 
       const nowMs = deps.now().getTime();
       let saved = await s.setExtremeVerdict(rec.event.key, rec.event.ts, v.data, new Date(nowMs).toISOString(), mark);
       if (!saved) return c.json({ error: "already answered" }, 409);
+      await deps.onVerdict?.(saved).catch((err) => console.error("[extremes] thesis bridge:", errText(err)));
       if (!take) return c.json({ record: saved, mark, pushed: [], opportunity: null, opportunityReason: null, pricing: null });
 
       // Code prices the take on 1h candles; a failed read leaves it unpriced (it still opens, with no target).

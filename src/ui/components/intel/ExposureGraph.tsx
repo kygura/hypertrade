@@ -14,8 +14,7 @@ import { SourceLink } from './SourceLink'
 // ExposureGraph — DESIGN-terminal §15.6 (the §3.8 expanded row body as its own
 // component). Edges grouped by type in weight order, origin badge (LLM =
 // info: model-proposed), source, `verified` age (amber > 48 h); user edges
-// delete behind a Level 2 confirm. Up to 8 two-hop paths; + ADD EDGE. `/`
-// (ExposureAssetRow) and `/asset/:coin` render it from the same code; the
+// delete behind a Level 2 confirm. Up to 8 two-hop paths; + ADD EDGE. The coin page renders it; the
 // caller owns the fetch and refetches on `onChanged`.
 
 /** Edge types in weight order (DIRECT, COLLATERAL, SETTLES_ON, …). */

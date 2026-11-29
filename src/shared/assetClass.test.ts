@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { assetClass, dexOf, tickerOf } from "./assetClass.js";
+import { assetClass, canonicalCoin, dexOf, tickerOf } from "./assetClass.js";
 
 describe("assetClass", () => {
   test("main-dex perps are crypto", () => {
@@ -16,6 +16,14 @@ describe("assetClass", () => {
     expect(assetClass("hyna:ETH")).toBe("crypto");
     expect(assetClass("xyz:NVDA")).toBe("equity");
     expect(assetClass("vntl:SPACEX")).toBe("equity");
+  });
+
+  test("canonicalCoin spells a coin as Hyperliquid does", () => {
+    expect(canonicalCoin("eth")).toBe("ETH");
+    expect(canonicalCoin(" ETH ")).toBe("ETH");
+    expect(canonicalCoin("kPEPE")).toBe("kPEPE");
+    expect(canonicalCoin("XYZ:tsla")).toBe("xyz:TSLA");
+    expect(canonicalCoin("xyz:TSLA")).toBe("xyz:TSLA");
   });
 
   test("splits dex and ticker", () => {

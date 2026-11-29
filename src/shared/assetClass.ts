@@ -37,6 +37,17 @@ export function tickerOf(coin: string): string {
   return i < 0 ? coin : coin.slice(i + 1);
 }
 
+/**
+ * A coin as Hyperliquid spells it: tickers are uppercase except the k-prefixed thousands (kPEPE), HIP-3 dex
+ * prefixes lowercase ("xyz:TSLA"). So "eth" → "ETH", "XYZ:tsla" → "xyz:TSLA". Idempotent.
+ */
+export function canonicalCoin(coin: string): string {
+  const c = coin.trim();
+  const t = tickerOf(c);
+  const ticker = /^k[A-Z]/.test(t) ? t : t.toUpperCase();
+  return c.includes(":") ? `${dexOf(c).toLowerCase()}:${ticker}` : ticker;
+}
+
 export function assetClass(coin: string): AssetClass {
   if (!coin.includes(":")) return "crypto";
   const t = tickerOf(coin).toUpperCase();

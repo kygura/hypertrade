@@ -6,7 +6,8 @@ import type { RadarCall } from "../../shared/radar.js";
 import type { CatalogueEntry } from "../lab/types.js";
 import { DEFINITIONS, definitionForKind } from "../signals/definitions.js";
 import type { DefinitionHit } from "../signals/scan.js";
-import { ideaCount, mergeQueue, movesPart, opportunityPart, radarPart, type MergeInput } from "./merge.js";
+import type { ThesisChange } from "../thesis/store.js";
+import { checkText, ideaCount, mergeQueue, movesPart, opportunityPart, radarPart, thesisPart, THESIS_WINDOW_MS, type MergeInput } from "./merge.js";
 
 const DAY = "2026-11-11";
 const t = (h: number, m = 0) => new Date(Date.UTC(2026, 10, 11, h, m)).toISOString();
@@ -52,8 +53,14 @@ const firing = (coin: string) => ({
 });
 
 const input = (over: Partial<MergeInput> = {}): MergeInput => ({
-  day: DAY, now: NOW, cap: 8, guest: false, triage: { ok: [] }, records: [], opportunities: { ok: [] }, radar: { ok: [] }, novelty: { ok: [] }, rules: { ok: [] }, definitions: { ok: [] }, dismissals: [], ...over,
+  day: DAY, now: NOW, cap: 8, guest: false, triage: { ok: [] }, thesis: { ok: [] }, records: [], opportunities: { ok: [] }, radar: { ok: [] }, novelty: { ok: [] }, rules: { ok: [] }, definitions: { ok: [] }, dismissals: [], ...over,
 });
+
+const change = (coin: string, h: number, over: Partial<ThesisChange> = {}): ThesisChange => ({
+  kind: "invalidated", thesisId: `th-${coin}`, subject: { kind: "asset", key: coin }, at: t(h), stance: "long", from: null, claimId: null, check: null, value: null, ...over,
+});
+const broken = (coin: string, h: number, kind: "triggered" | "contradicted"): ThesisChange =>
+  change(coin, h, { kind, claimId: `c-${coin}`, check: { kind: "price_vs_level", asset: coin, op: "<", level: 60000 }, value: 59000.5 });
 
 const none = { state: "ok", reason: null, count: 0 } as const;
 
@@ -67,7 +74,7 @@ describe("mergeQueue", () => {
       mergeQueue(input({ triage: { ok: [triage("SOL", 3, { score: 1.5 })] }, opportunities: { ok: [take] } })),
     );
     expect(q.items.map((i) => i.coin)).toEqual(["SOL", "WIF"]);
-    expect(q.items[1]!.parts).toEqual([{ source: "opportunity", ref: take.id, direction: "long", reason: "oi_flush long · ready", score: 1, thesis: null, at: t(5), actedAt: null, href: `/feed?id=${take.id}` }]);
+    expect(q.items[1]!.parts).toEqual([{ source: "opportunity", ref: take.id, direction: "long", reason: "oi_flush long · ready", score: 1, thesis: null, at: t(5), actedAt: null, href: "/coin/WIF" }]);
     expect(q.sources.opportunity).toEqual({ state: "ok", reason: null, count: 1 });
   });
 
@@ -83,7 +90,7 @@ describe("mergeQueue", () => {
     expect(sol).toMatchObject({ id: `${DAY}:SOL`, state: "new", score: 1.24, firstAt: t(2), lastAt: t(4), href: "/coin/SOL", reason: triage("SOL", 3).reason });
     expect(sol.parts[1]).toMatchObject({ reason: "crowded_short long · ready · net 42 bps", score: 1, actedAt: null });
     expect(sol.parts[2]).toMatchObject({ reason: "ride long · catalyst · kill 31.2", direction: "long" });
-    expect(q.sources).toEqual({ moves: { state: "ok", reason: null, count: 2 }, opportunity: { state: "ok", reason: null, count: 1 }, radar: { state: "ok", reason: null, count: 1 }, novelty: none, rule: none, definition: none });
+    expect(q.sources).toEqual({ thesis: none, moves: { state: "ok", reason: null, count: 2 }, opportunity: { state: "ok", reason: null, count: 1 }, radar: { state: "ok", reason: null, count: 1 }, novelty: none, rule: none, definition: none });
   });
 
   test("cap lists the strongest regardless of arrival order; the weakest is over the cap", () => {
@@ -217,7 +224,7 @@ describe("parts", () => {
     const dayStart = new Date(`${DAY}T00:00:00Z`);
     expect(opportunityPart(opp("SOL", 1, { status: "calculated" }), dayStart)).toBeNull();
     expect(opportunityPart(opp("SOL", 1, { status: "expired" }), dayStart)).toBeNull();
-    expect(opportunityPart(opp("SOL", 1), dayStart)!.href).toStartWith("/feed?id=");
+    expect(opportunityPart(opp("SOL", 1), dayStart)!.href).toBe("/coin/SOL");
     expect(radarPart(call("SOL", 2)).at).toBe(t(2));
   });
 
@@ -263,5 +270,65 @@ describe("parts", () => {
     expect(q.items.map((i) => i.coin)).toEqual(["SOL"]);
     expect(q.sources.rule).toEqual({ state: "unavailable", reason: "no answer within 3 s", count: 0 });
     expect(q.sources.definition.reason).toBe("first scan in progress");
+  });
+
+  describe("thesis source", () => {
+    test("a thesis change lists a coin on its own, as facts, with the stance as direction", () => {
+      const q = mergeQueue(input({ thesis: { ok: [change("BTC", 10)] } }));
+      expect(q.items).toHaveLength(1);
+      expect(q.items[0]).toMatchObject({ coin: "BTC", href: "/coin/BTC", score: 2, reason: "thesis invalidated · was long", firstAt: t(10) });
+      expect(q.items[0]!.parts).toEqual([{ source: "thesis", ref: "th-BTC:invalidated", direction: "long", reason: "thesis invalidated · was long", score: 2, thesis: null, at: t(10), actedAt: null, href: "/coin/BTC" }]);
+      expect(q.sources.thesis).toEqual({ state: "ok", reason: null, count: 1 });
+    });
+
+    test("it joins the coin's item from another source instead of duplicating it, and leads the reason at a higher score", () => {
+      const q = mergeQueue(input({ triage: { ok: [triage("SOL", 3)] }, thesis: { ok: [broken("SOL", 5, "triggered"), change("ETH", 6, { kind: "revised", from: "long", stance: "short" })] } }));
+      expect(q.items.map((i) => i.coin)).toEqual(["SOL", "ETH"]);
+      const sol = q.items[0]!;
+      expect(sol.parts.map((p) => p.source)).toEqual(["thesis", "moves"]);
+      expect(sol).toMatchObject({ score: 2, ideas: 2, reason: "invalidation triggered · SOL price < 60000 · observed 59000.5", firstAt: t(3), lastAt: t(5) });
+      expect(q.items[1]!.parts[0]).toMatchObject({ reason: "agent revision long → short", score: 1, direction: "short" });
+    });
+
+    test("one part per coin: invalidated over triggered over contradicted over revised, then newest", () => {
+      const pick = (...cs: ThesisChange[]) => mergeQueue(input({ thesis: { ok: cs } })).items[0]!.parts[0]!.reason;
+      expect(pick(broken("SOL", 9, "contradicted"), change("SOL", 4), broken("SOL", 8, "triggered"))).toBe("thesis invalidated · was long");
+      expect(pick(broken("SOL", 9, "contradicted"), broken("SOL", 8, "triggered"))).toStartWith("invalidation triggered");
+      expect(pick(change("SOL", 9, { kind: "revised", from: "long", stance: "short" }), broken("SOL", 3, "contradicted"))).toStartWith("claim contradicted");
+      expect(pick(change("SOL", 3, { kind: "revised", from: "long", stance: "short" }), change("SOL", 9, { kind: "revised", from: "short", stance: "neutral" }))).toBe("agent revision short → neutral");
+    });
+
+    test("only the last 24 h: a change exactly 24 h old is in, a millisecond older is out", () => {
+      const edge = NOW.getTime() - THESIS_WINDOW_MS;
+      const at = (ms: number) => change("SOL", 0, { at: new Date(ms).toISOString() });
+      expect(mergeQueue(input({ thesis: { ok: [at(edge)] } })).items.map((i) => i.coin)).toEqual(["SOL"]);
+      const old = mergeQueue(input({ thesis: { ok: [at(edge - 1)] } }));
+      expect(old.items).toEqual([]);
+      expect(old.sources.thesis.count).toBe(0);
+    });
+
+    test("theme subjects and unreadable coins list nothing; a guest gets no thesis source", () => {
+      const theme = change("x", 10, { subject: { kind: "theme", key: "eth-etf-flows" } });
+      expect(mergeQueue(input({ thesis: { ok: [theme] } })).items).toEqual([]);
+      const guest = mergeQueue(input({ guest: true, thesis: { ok: [change("BTC", 10)] } }));
+      expect(guest.items).toEqual([]);
+      expect(guest.sources.thesis).toEqual({ state: "unavailable", reason: "sign in required", count: 0 });
+      expect(mergeQueue(input({ thesis: { unavailable: "db down" } })).sources.thesis).toEqual({ state: "unavailable", reason: "db down", count: 0 });
+    });
+
+    test("a dismissal hides the coin until a newer change; a dismissed thesis item still competes for its slot", () => {
+      const dismissals = [{ day: DAY, coin: "BTC", dismissedAt: t(9) }] as MergeInput["dismissals"];
+      expect(mergeQueue(input({ thesis: { ok: [change("BTC", 8)] }, dismissals })).items[0]).toMatchObject({ state: "dismissed", dismissedAt: t(9) });
+      expect(mergeQueue(input({ thesis: { ok: [change("BTC", 10)] }, dismissals })).items[0]).toMatchObject({ state: "new" });
+      const capped = mergeQueue(input({ cap: 1, dismissals, thesis: { ok: [change("BTC", 8)] }, triage: { ok: [triage("A", 1, { score: 1.1 })] } }));
+      expect(capped.items.map((i) => [i.coin, i.state])).toEqual([["BTC", "dismissed"]]);
+      expect(capped.overCap).toBe(1);
+    });
+
+    test("facts for every check kind come from the check, never the claim text", () => {
+      expect(checkText({ kind: "funding_sign", asset: "SOL", sign: "negative" })).toBe("SOL funding negative");
+      expect(checkText({ kind: "oi_change", asset: "SOL", window_h: 24, op: ">", pct: 10 })).toBe("SOL OI > 10% in 24h");
+      expect(thesisPart(change("SOL", 4, { kind: "contradicted", claimId: "c1", check: { kind: "funding_sign", asset: "SOL", sign: "positive" }, value: null })).reason).toBe("claim contradicted · SOL funding positive");
+    });
   });
 });

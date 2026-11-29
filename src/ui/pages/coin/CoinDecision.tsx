@@ -13,6 +13,7 @@ import { useNow, useQueryPatch } from '../../lib/hooks'
 import { moves } from '../../lib/moves'
 import { usePoll } from '../../lib/poll'
 import { research } from '../../lib/research'
+import { thesis, THESIS_POLL_MS } from '../../lib/thesis'
 import { investigateGate, parseWindow } from '../moves/logic'
 import { AttentionBlock, AttributionBlock, ChecklistBlock, LiqBlock, LINK, LINK_BTN, PositioningBlock, RecordBlock, WINDOW_OPTIONS, type Feed } from '../moves/MovesView'
 import { useInvestigate, type ActionError } from '../moves/useInvestigate'
@@ -20,6 +21,8 @@ import {
   COIN_TERMS, coinActions, detailOutcome, hip3Reason, isHip3, NOT_QUEUED_NOTE, opportunityId, parseChart, queueHeadline, queuePartsLine, rejectedDetail, type ChartView, type DetailOutcome,
 } from './logic'
 import { SetupApprove } from './Approve'
+import { CoinIntel } from './CoinIntel'
+import { ThesisPanel, type ThesisFeed } from './ThesisPanel'
 
 // COIN — the decide page (PLAN2 §2.3/§2.4), route `/coin/:coin` and the QUEUE's right pane (layout='pane').
 // Top to bottom: why it moved, is it priced in, is attention rising or saturated, the ENTER/FADE checklist, what
@@ -67,6 +70,7 @@ export function CoinDecision({ coin, item, blocked = null, layout = 'page' }: Co
   )
   const stats = usePoll(moves.stats, [], { intervalMs: STATS_MS, enabled: !hip3, cacheKey: 'moves.stats' })
   const defs = usePoll(research.definitions, [], { intervalMs: null, enabled: !hip3, cacheKey: 'research.definitions' })
+  const thesisFeed = usePoll(() => thesis.asset(coin), [coin], { intervalMs: THESIS_POLL_MS, enabled: coin !== '', cacheKey: `thesis.asset:${coin}` })
   const inv = useInvestigate(() => detail.refetch())
 
   const feed: Feed<DetailOutcome> = hip3
@@ -86,6 +90,7 @@ export function CoinDecision({ coin, item, blocked = null, layout = 'page' }: Co
       tf={tf}
       onTf={(t) => patch({ tf: t === DEFAULT_TF ? null : t })}
       detail={feed}
+      thesis={thesisFeed}
       stats={stats.data}
       defs={defs.data}
       now={now}
@@ -94,6 +99,7 @@ export function CoinDecision({ coin, item, blocked = null, layout = 'page' }: Co
       onInvestigate={(c) => void inv.investigate(c)}
       onAsk={() => globalThis.dispatchEvent(new Event('ht:ask'))}
       setup={(oppId) => <SetupApprove key={oppId} oppId={oppId} onDecided={() => detail.refetch()} />}
+      intel={layout === 'page' && !hip3 ? <CoinIntel coin={coin} now={now} /> : undefined}
     />
   )
 }
@@ -115,6 +121,8 @@ export interface CoinDecisionViewProps {
   tf: Timeframe
   onTf: (tf: Timeframe) => void
   detail: Feed<DetailOutcome>
+  /** The coin's thesis-ledger entry (read-only); omitted in tests that do not cover it. */
+  thesis?: ThesisFeed
   stats: AgentStatsResponse | null
   defs: DefinitionsResponse | null
   now: number
@@ -124,6 +132,8 @@ export interface CoinDecisionViewProps {
   onAsk: () => void
   /** The SETUP block for a ready opportunity (the container passes the live one; tests pass a stub or nothing). */
   setup?: (oppId: string) => ReactNode
+  /** The coin's events and exposure blocks, after every other panel (the container passes the live ones on the page). */
+  intel?: ReactNode
 }
 
 /** Presentational: header, IN QUEUE, actions, then the decision blocks (two columns on the page from lg). */
@@ -145,6 +155,11 @@ export function CoinDecisionView(p: CoinDecisionViewProps) {
         <Actions {...p} blocked={blocked} hasDetail={d != null} />
         {oppId && p.setup?.(oppId)}
       </Panel>
+      {p.thesis && (
+        <Panel>
+          <ThesisPanel coin={p.coin} feed={p.thesis} now={p.now} />
+        </Panel>
+      )}
       <div className={`grid grid-cols-1 gap-3 min-w-0 ${page ? 'lg:grid-cols-12' : ''}`}>
         <div className={`flex flex-col gap-3 min-w-0 ${page ? 'lg:col-span-7' : ''}`}>
           <Panel>
@@ -186,6 +201,7 @@ export function CoinDecisionView(p: CoinDecisionViewProps) {
           </div>
         )}
       </div>
+      {p.intel}
     </>
   )
   return page ? (

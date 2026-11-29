@@ -119,4 +119,26 @@ describe("db/migrate.ts on PGlite", () => {
     const idx = await db.query<{ indexname: string }>("select indexname from pg_indexes where indexname = 'opportunities_dedupe_terminal_idx'");
     expect(idx).toHaveLength(1);
   });
+
+  test("031: one open thesis per subject; revisions and evidence are append-only", async () => {
+    const db = pgliteDb(newPglite());
+    expect(await migrate(db, quiet)).toContain("031_thesis_ledger.sql");
+    const view = (id: string, status: string) =>
+      db.query(`insert into thesis_views (id, subject_kind, subject_key, status, stance, head_rev, created_at, updated_at) values ($1, 'asset', 'BTC', $2, 'long', 1, now(), now())`, [id, status]);
+    await view("t1", "open");
+    await expect(view("t2", "open")).rejects.toThrow();
+    await view("t3", "invalidated");
+    await view("t4", "closed");
+    const rev = (n: number) => db.query(`insert into thesis_revisions (thesis_id, rev, at, author, stance, summary, reason) values ('t1', $1::int, now(), 'agent', 'long', 's', 'r')`, [n]);
+    await rev(1);
+    await expect(rev(1)).rejects.toThrow();
+    const ev = (id: string) => db.query(`insert into thesis_evidence (id, thesis_id, kind, polarity, at, source, dedupe_key) values ($1, 't1', 'web', 'neutral', now(), '{}'::jsonb, 'k')`, [id]);
+    await ev("e1");
+    await expect(ev("e2")).rejects.toThrow();
+    for (const table of ["thesis_revisions", "thesis_evidence"]) {
+      await expect(db.query(`update ${table} set at = now()`)).rejects.toThrow(/append-only/);
+      await expect(db.query(`delete from ${table}`)).rejects.toThrow(/append-only/);
+      await expect(db.query(`truncate ${table}`)).rejects.toThrow(/append-only/);
+    }
+  });
 });

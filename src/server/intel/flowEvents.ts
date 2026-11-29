@@ -85,7 +85,7 @@ export function assetFlags(asset: string, f: AssetFlow, now: Date, o: FlowOption
 function flagSource(flag: FlowFlag, venues: AssetFlow["venues"]): EventSource {
   const metrics = flag.kind === "crossing" ? [flag.name.split(/[<>]/)[0] as HeatmapMetric] : (FLOW_INPUTS[flag.name] ?? []);
   const used = [...new Set(metrics.flatMap((m) => venues[m] ?? []))].sort();
-  return used.length ? { label: `${FLOW_PROVIDER}:${used.join("+")}`, url: `/asset/${flag.asset}` } : { label: "snapshot", url: `/markets/${flag.asset}` };
+  return used.length ? { label: `${FLOW_PROVIDER}:${used.join("+")}`, url: `/coin/${flag.asset}` } : { label: "snapshot", url: `/markets/${flag.asset}` };
 }
 
 const num = (v: number) => String(Number(v.toPrecision(3)));

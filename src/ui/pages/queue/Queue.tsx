@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { ApiError } from '../../lib/api'
 import { useMedia, useNow, useQueryPatch } from '../../lib/hooks'
 import { usePoll } from '../../lib/poll'
 import { queue, QUEUE_POLL_MS } from '../../lib/queue'
+import { markableTheses, THESIS_POLL_MS } from '../../lib/thesis'
+import { thesisMarks } from '../coin/thesisLogic'
 import { stepSelection } from '../cockpit/logic'
 import { moveKey } from '../moves/logic'
 import { QueueView } from './QueueView'
@@ -26,6 +28,9 @@ export function Queue() {
 
   const feed = usePoll(queue.get, [], { intervalMs: QUEUE_POLL_MS, cacheKey: 'queue' })
   const items = feed.data?.items ?? []
+  // Open and invalidated theses (one call each) mark the rows; a failing ledger just leaves the rows unmarked.
+  const theses = usePoll(() => markableTheses(), [], { intervalMs: THESIS_POLL_MS, cacheKey: 'thesis.marks' })
+  const marks = useMemo(() => thesisMarks(theses.data?.items ?? [], now), [theses.data, now])
 
   const param = params.get('coin')
   // Phone: no default selection (a tap opens the coin page); an explicit ?coin= still highlights its row.
@@ -113,6 +118,7 @@ export function Queue() {
       onHandled={setHandledOpen}
       pane={desktop}
       now={now}
+      marks={marks}
     />
   )
 }

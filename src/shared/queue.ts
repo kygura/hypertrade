@@ -3,7 +3,8 @@ import { AgentRecordSchema } from "./agentRecords.js";
 import { AssetSchema } from "./intel.js";
 
 // Queue contract (docs/SPEC.md § Queue): one short list of what deserves the trader's look, merged from the moves
-// triage queue, ready platform opportunities, landed radar calls and pushed novelty extremes; one item per coin per
+// triage queue, ready platform opportunities, landed radar calls, pushed novelty extremes and the last 24 h of thesis
+// ledger changes (an invalidation, a broken claim, an agent stance change); one item per coin per
 // UTC day, under one daily attention budget (MOVES_TRIAGE_DAILY) shared by every source. A catalogue rule or a signal
 // definition in zone, and a novelty hit that was not pushed, never list a coin: they join a listed coin as witnesses
 // (score 0). Facts only, never a verdict. Server
@@ -14,7 +15,7 @@ const Num = z.number().finite();
 const Count = z.number().int().nonnegative();
 const Day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "invalid day");
 
-export const QUEUE_SOURCES = ["moves", "opportunity", "radar", "novelty", "rule", "definition"] as const;
+export const QUEUE_SOURCES = ["thesis", "moves", "opportunity", "radar", "novelty", "rule", "definition"] as const;
 const QueueSourceSchema = z.enum(QUEUE_SOURCES);
 export type QueueSource = z.infer<typeof QueueSourceSchema>;
 
@@ -45,7 +46,8 @@ const QueuePartSchema = z.object({
   reason: z.string().min(1).max(200),
   /**
    * 1 = crossed the source's own bar: the triage score (≥ 1 by construction); a ready opportunity, a landed radar call
-   * or a pushed novelty extreme is 1. 0 = a witness: it fired on the coin but does not list it (a rule or definition in
+   * or a pushed novelty extreme is 1. A thesis change is 2 when the operator's view broke (thesis invalidated, an
+   * invalidation triggered) and 1 for a claim contradicted or an agent stance change. 0 = a witness: it fired on the coin but does not list it (a rule or definition in
    * zone, a novelty hit that was not pushed).
    */
   score: Num.nonnegative(),
@@ -106,7 +108,7 @@ export const QueueResponseSchema = z.object({
   /** Weaker items past the cap: counted, not listed. */
   overCap: Count,
   sources: z.object({
-    moves: QueueSourceStatusSchema, opportunity: QueueSourceStatusSchema, radar: QueueSourceStatusSchema,
+    thesis: QueueSourceStatusSchema, moves: QueueSourceStatusSchema, opportunity: QueueSourceStatusSchema, radar: QueueSourceStatusSchema,
     novelty: QueueSourceStatusSchema, rule: QueueSourceStatusSchema, definition: QueueSourceStatusSchema,
   }),
   /** Agent investigations run today, the daily cap (MOVES_AGENT_DAILY) and why one cannot run now (null when it can). */

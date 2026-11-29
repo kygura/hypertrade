@@ -29,6 +29,7 @@ const MOVES_WRITES = [
 ];
 for (const p of [...MOVES_READS, ...MOVES_WRITES, "/moves/SOL/proposal", "/movesx", "/queuex"]) testApp.all(p, (c) => c.json({ reached: p }));
 for (const p of ["/extremes", "/extremes/calibration", "/extremes/verdict", "/extremes/verdictx", "/extremes/x", "/extremesx"]) testApp.all(p, (c) => c.json({ reached: p }));
+for (const p of ["/thesis", "/thesis/asset/ETH", "/thesis/asset/ETH/revise", "/thesis/theme/eth-etf/revise", "/thesis/asset/ETH/revisex", "/thesis/other/ETH/revise", "/thesis/t1/close", "/thesisx"]) testApp.all(p, (c) => c.json({ reached: p }));
 /** An extremes take's opportunity (extremes/opportunity.ts): approved only with the operator's cookie. */
 const TAKE_APPROVE = "/platform/opportunities/00000000-0000-4000-8000-000000000001/approve";
 testApp.all(TAKE_APPROVE, (c) => c.json({ reached: TAKE_APPROVE }));
@@ -318,6 +319,22 @@ describe("lab bearer (LAB_API_TOKEN)", () => {
       for (const method of ["PUT", "DELETE", "PATCH"]) expect((await req("/extremes/verdict", bearer("tok-one"), method)).status).toBe(401);
       for (const path of ["/extremes", "/extremes/verdictx", "/extremes/x"]) expect((await req(path, bearer("tok-one"), "POST")).status).toBe(401);
       expect((await req("/extremesx", bearer("tok-one"))).status).toBe(401);
+    }));
+
+  test("thesis: the bearer reads and posts a revision, nothing else (close is the operator's)", () =>
+    withTokens("tok-one", async () => {
+      expect((await req("/thesis", bearer("tok-one"))).status).toBe(200);
+      expect((await req("/thesis/asset/ETH", bearer("tok-one"))).status).toBe(200);
+      expect((await req("/thesis", bearer("wrong"))).status).toBe(401);
+      expect((await req("/thesis/asset/ETH/revise", bearer("tok-one"), "POST")).status).toBe(200);
+      expect((await req("/thesis/theme/eth-etf/revise", bearer("tok-one"), "POST")).status).toBe(200);
+      expect((await req("/thesis/asset/ETH/revise", bearer("wrong"), "POST")).status).toBe(401);
+      expect((await req("/thesis/asset/ETH/revise", {}, "POST")).status).toBe(401);
+      for (const method of ["PUT", "DELETE", "PATCH"]) expect((await req("/thesis/asset/ETH/revise", bearer("tok-one"), method)).status).toBe(401);
+      for (const path of ["/thesis/t1/close", "/thesis/asset/ETH/revisex", "/thesis/other/ETH/revise", "/thesis"]) expect((await req(path, bearer("tok-one"), "POST")).status).toBe(401);
+      expect((await req("/thesisx", bearer("tok-one"))).status).toBe(401);
+      const cookie = (await postLogin("correct-horse")).headers.get("set-cookie")!.split(";")[0];
+      expect((await req("/thesis/t1/close", { cookie }, "POST")).status).toBe(200);
     }));
 
   test("extremes: the research bearer cannot approve the opportunity a take becomes; the cookie can", () =>

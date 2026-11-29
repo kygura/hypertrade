@@ -8,6 +8,9 @@ import { detail, movesResponse, NOW, stats } from '../moves/fixtures'
 import { SetupApproveView } from './Approve'
 import { CoinDecision, CoinDecisionView, type CoinDecisionViewProps } from './CoinDecision'
 import { queueItem } from './fixtures'
+import type { ThesisMemory } from '../../../shared/thesisLedger'
+import { ThesisPanel, type ThesisFeed } from './ThesisPanel'
+import { memory, T_NOW } from './thesisFixtures'
 import { detailOutcome, hip3Reason, type DetailOutcome } from './logic'
 
 // Render-checks (react-dom/server, no jsdom), the moves/render.test.tsx approach: block order (§2.4), the reason
@@ -190,5 +193,53 @@ describe('SetupApproveView', () => {
   test('no detail: one reason line, or nothing while loading', () => {
     expect(view(null, 'platform API unreachable')).toContain('SETUP · platform API unreachable')
     expect(view(null)).toBe('')
+  })
+})
+
+describe('ThesisPanel', () => {
+  const tf = (data: { memory: ThesisMemory | null } | null, over: Partial<ThesisFeed> = {}): ThesisFeed => ({ data, loading: false, error: null, offline: null, refetch: noop, ...over })
+  const panel = (f: ThesisFeed) => html(<ThesisPanel coin="HYPE" feed={f} now={T_NOW} />)
+  const view = (f: ThesisFeed) => html(<CoinDecisionView {...props({ thesis: f })} />)
+
+  test('populated: stance, status, meta, summary, reason, claims, WRONG IF, evidence, collapsed history', () => {
+    const out = panel(tf({ memory: memory() }))
+    expect(out).toContain('rev 3 · updated 2h ago · by agent')
+    expect(out).toContain('Crowded shorts into a buyback bid.')
+    expect(out).toContain('Funding flipped negative')
+    expect(out).toContain('HYPE funding negative')
+    expect(out).toContain('WRONG IF')
+    expect(out).toContain('HYPE price &lt; 38.5')
+    expect(out).toContain('href="https://example.com/a"')
+    expect(out).toContain('rel="noreferrer noopener"')
+    expect(out).toContain('href="/moves?coin=HYPE"')
+    expect(out).toContain('↳ Funding stays negative')
+    expect(out).toContain('revision history (2)')
+    expect(out).not.toContain('Opened by hand.')
+    expect(out).not.toContain('data-banner="invalidated"')
+  })
+  test('invalidated: banner names the triggered claim and the observed value', () => {
+    const out = panel(tf({ memory: memory({ status: 'invalidated', invalidationStatus: 'triggered' }) }))
+    expect(out).toContain('data-banner="invalidated"')
+    expect(out).toContain('INVALIDATED')
+    expect(out).toContain('Loses the weekly low')
+    expect(out).toContain('observed 37.9')
+  })
+  test('triggered while open still shouts', () => {
+    expect(panel(tf({ memory: memory({ invalidationStatus: 'triggered' }) }))).toContain('WRONG IF TRIGGERED')
+  })
+  test('empty, loading, error', () => {
+    const empty = panel(tf({ memory: null }))
+    expect(empty).toContain('no thesis yet for HYPE')
+    expect(empty).not.toContain('data-claims')
+    expect(panel(tf(null, { loading: true }))).not.toContain('no thesis yet')
+    expect(panel(tf(null, { error: 'boom' }))).toContain('boom')
+  })
+  test('mounted first under the header, before WHY IT MOVED; absent without a feed', () => {
+    const out = view(tf({ memory: memory() }))
+    const [a, b, c] = at(out, 'HYPE actions', 'data-group="thesis"', 'WHY IT MOVED')
+    expect(a).toBeGreaterThan(-1)
+    expect(b).toBeGreaterThan(a!)
+    expect(c).toBeGreaterThan(b!)
+    expect(html(<CoinDecisionView {...props()} />)).not.toContain('data-group="thesis"')
   })
 })
