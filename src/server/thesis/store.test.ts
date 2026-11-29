@@ -1,0 +1,182 @@
+import { beforeAll, describe, expect, test } from "bun:test";
+import { migrate } from "../../../db/migrate.js";
+import type { LedgerClaim, LedgerEvidence, ThesisRevision, ThesisSubject } from "../../shared/thesisLedger.js";
+import { ThesisMemorySchema } from "../../shared/thesisLedger.js";
+import { newPglite, pgliteDb } from "../testing/pglite.js";
+import { ThesisStoreError, thesisStore, type RevisionWrite, type ThesisStore } from "./store.js";
+import { MemoryThesisStore } from "./store-memory.js";
+import { PgThesisStore } from "./store-pg.js";
+
+// Store parity: one scenario through MemoryThesisStore and PgThesisStore (031_thesis_ledger.sql on PGlite, applied
+// by db/migrate.ts). The assertions run against both, then their outputs must match call for call.
+
+const t = (h: number) => new Date(Date.UTC(2026, 10, 1, h)).toISOString();
+const BTC: ThesisSubject = { kind: "asset", key: "BTC" };
+const ETF: ThesisSubject = { kind: "theme", key: "eth-etf-flows" };
+
+const rev = (thesisId: string, n: number, over: Partial<ThesisRevision> = {}): ThesisRevision => ({
+  thesisId, rev: n, at: t(n), author: "agent", runId: `run-${n}`, stance: "long", summary: `view ${n}`, reason: `why ${n}`, ...over,
+});
+const claim = (id: string, thesisId: string, addedRev: number, kind: LedgerClaim["kind"] = "claim"): LedgerClaim => ({
+  id, thesisId, kind, text: `${kind} ${id}`, check: { kind: "price_vs_level", asset: "BTC", op: kind === "claim" ? ">" : "<", level: 60000 },
+  status: "unknown", addedRev, retiredRev: null, checkedAt: null, lastValue: null,
+});
+const web = (id: string, thesisId: string, claimId: string | null, h: number, url = `https://example.com/${id}`): LedgerEvidence => ({
+  id, thesisId, claimId, kind: "web", polarity: "confirms", at: t(h), runId: "run-1", note: "", dedupeKey: `web:${claimId ?? "-"}:${url}`,
+  source: { url, ts: null, title: "A source", observed: true },
+});
+const write = (over: Partial<RevisionWrite> & Pick<RevisionWrite, "revision">): RevisionWrite => ({ addClaims: [], retireClaimIds: [], evidence: [], ...over });
+
+/** Every ThesisStore method, with the expected values asserted inline. */
+async function scenario(s: ThesisStore): Promise<Record<string, unknown>> {
+  const out: Record<string, unknown> = {};
+  const put = <T>(k: string, v: T): T => ((out[k] = v), v);
+  const refused = (p: Promise<unknown>) => expect(p).rejects.toBeInstanceOf(ThesisStoreError);
+
+  expect(await s.getOpen(BTC)).toBeNull();
+  expect(await s.getById("t1")).toBeNull();
+  expect(await s.memory(BTC, { revisions: 5, evidence: 5 })).toBeNull();
+  expect(await s.listOpen()).toEqual([]);
+
+  // create: thesis + rev 1 + claims + evidence together
+  const t1 = put(
+    "create",
+    await s.create(
+      { id: "t1", subject: BTC },
+      write({ revision: rev("t1", 1), addClaims: [claim("c1", "t1", 1), claim("c2", "t1", 1), claim("i1", "t1", 1, "invalidation")], evidence: [web("e1", "t1", "c1", 1), web("e2", "t1", null, 1)] }),
+    ),
+  );
+  expect(t1).toEqual({ id: "t1", subject: BTC, status: "open", stance: "long", headRev: 1, createdAt: t(1), updatedAt: t(1) });
+  expect(await s.getOpen(BTC)).toEqual(t1);
+  expect(await s.getById("t1")).toEqual(t1);
+  // One open thesis per subject; a failed create leaves nothing behind.
+  await refused(s.create({ id: "t9", subject: BTC }, write({ revision: rev("t9", 1), addClaims: [claim("c9", "t9", 1)] })));
+  await refused(s.create({ id: "t9", subject: ETF }, write({ revision: rev("t9", 2) })));
+  expect(await s.getById("t9")).toBeNull();
+  expect(await s.listClaims("t9")).toEqual([]);
+  await expect(s.create({ id: "t9", subject: { kind: "theme", key: "Not A Slug" } }, write({ revision: rev("t9", 1) }))).rejects.toThrow();
+
+  // appendRevision: head + 1 only, retire only live claims, evidence only for known claims; a refusal writes nothing
+  await refused(s.appendRevision(write({ revision: rev("t1", 3) })));
+  await refused(s.appendRevision(write({ revision: rev("nope", 2) })));
+  await refused(s.appendRevision(write({ revision: rev("t1", 2), addClaims: [claim("c3", "t1", 2)], retireClaimIds: ["ghost"] })));
+  await refused(s.appendRevision(write({ revision: rev("t1", 2), addClaims: [claim("c1", "t1", 2)] })));
+  await refused(s.appendRevision(write({ revision: rev("t1", 2), addClaims: [claim("c3", "t1", 1)] })));
+  await refused(s.appendRevision(write({ revision: rev("t1", 2), addClaims: [claim("c3", "t1", 2)], evidence: [web("e9", "t1", "ghost", 2)] })));
+  expect((await s.getById("t1"))!.headRev).toBe(1);
+  expect((await s.listClaims("t1")).map((c) => c.id)).toEqual(["c1", "c2", "i1"]);
+
+  const t1r2 = put(
+    "rev2",
+    await s.appendRevision(
+      write({
+        revision: rev("t1", 2, { stance: "neutral", at: "2026-11-01T04:00:00+02:00" }),
+        addClaims: [claim("c3", "t1", 2)],
+        retireClaimIds: ["c2"],
+        // e1's key again (skipped), one for the new claim, one for the claim this revision retires.
+        evidence: [{ ...web("e3", "t1", "c1", 2), dedupeKey: web("e1", "t1", "c1", 1).dedupeKey }, web("e4", "t1", "c3", 2), web("e5", "t1", "c2", 2)],
+      }),
+    ),
+  );
+  expect(t1r2).toEqual({ ...t1, stance: "neutral", headRev: 2, updatedAt: t(2) });
+  await refused(s.appendRevision(write({ revision: rev("t1", 3), retireClaimIds: ["c2"] }))); // already retired
+
+  put("claims.all", await s.listClaims("t1"));
+  expect((await s.listClaims("t1")).map((c) => [c.id, c.addedRev, c.retiredRev])).toEqual([["c1", 1, null], ["c2", 1, 2], ["i1", 1, null], ["c3", 2, null]]);
+  expect((await s.listClaims("t1", { live: true })).map((c) => c.id)).toEqual(["c1", "i1", "c3"]);
+  expect((await s.listClaims("t1", { live: false })).map((c) => c.id)).toEqual(["c2"]);
+  put("revisions", await s.listRevisions("t1"));
+  expect((await s.listRevisions("t1")).map((r) => r.rev)).toEqual([2, 1]);
+  expect((await s.listRevisions("t1", { limit: 1 })).map((r) => r.rev)).toEqual([2]);
+  put("evidence", await s.listEvidence("t1"));
+  // Newest first; same instant → last inserted first.
+  expect((await s.listEvidence("t1")).map((e) => e.id)).toEqual(["e5", "e4", "e2", "e1"]);
+  expect((await s.listEvidence("t1", { claimId: "c1" })).map((e) => e.id)).toEqual(["e1"]);
+  expect((await s.listEvidence("t1", { limit: 2 })).map((e) => e.id)).toEqual(["e5", "e4"]);
+
+  // setClaimCheck
+  const checked = put("check", await s.setClaimCheck("c1", { status: "supported", checkedAt: t(3), lastValue: 61234.5 }));
+  expect(checked).toMatchObject({ id: "c1", status: "supported", checkedAt: t(3), lastValue: 61234.5, retiredRev: null });
+  expect(await s.setClaimCheck("i1", { status: "clear", checkedAt: t(3), lastValue: "no matching event" })).toMatchObject({ status: "clear", lastValue: "no matching event" });
+  expect(await s.setClaimCheck("c3", { status: "unknown", checkedAt: t(3), lastValue: null })).toMatchObject({ status: "unknown", checkedAt: t(3), lastValue: null });
+  expect(await s.setClaimCheck("ghost", { status: "supported", checkedAt: t(3), lastValue: 1 })).toBeNull();
+  // A status of the other kind is refused and changes nothing.
+  await expect(s.setClaimCheck("c1", { status: "triggered", checkedAt: t(4), lastValue: 1 })).rejects.toThrow();
+  expect((await s.listClaims("t1", { live: true })).map((c) => c.status)).toEqual(["supported", "clear", "unknown"]);
+
+  // appendEvidence: idempotent on (thesis, dedupeKey)
+  const tape: LedgerEvidence = {
+    id: "e6", thesisId: "t1", claimId: "c1", kind: "tape", polarity: "confirms", at: t(3), runId: null, note: "unknown → supported", dedupeKey: `tape:c1:supported:${t(3)}`,
+    source: { value: 61234.5, source: { label: "hyperliquid", url: "/markets/BTC" }, ts: t(3) },
+  };
+  expect(await s.appendEvidence(tape)).toBe(true);
+  expect(await s.appendEvidence({ ...tape, id: "e7" })).toBe(false);
+  expect(await s.appendEvidence({ id: "e8", thesisId: "t1", claimId: null, kind: "record", polarity: "neutral", at: t(3), runId: null, note: "see record", dedupeKey: "record:agent_records:r1", source: { table: "agent_records", id: "r1" } })).toBe(true);
+  await refused(s.appendEvidence({ ...tape, id: "e9", claimId: "ghost", dedupeKey: "k9" }));
+  await refused(s.appendEvidence({ ...tape, id: "e9", thesisId: "nope", claimId: null, dedupeKey: "k9" }));
+  await expect(s.appendEvidence({ ...tape, id: "e9", dedupeKey: "k9", source: { table: "users", id: "1" } } as never)).rejects.toThrow();
+  expect((await s.listEvidence("t1")).map((e) => e.id)).toEqual(["e8", "e6", "e5", "e4", "e2", "e1"]);
+
+  // memory
+  const mem = put("memory", (await s.memory(BTC, { revisions: 1, evidence: 2 }))!);
+  expect(() => ThesisMemorySchema.parse(mem)).not.toThrow();
+  expect(mem.thesis).toEqual(t1r2);
+  expect(mem.head.rev).toBe(2);
+  expect(mem.claims.map((c) => c.id)).toEqual(["c1", "i1", "c3"]);
+  expect(mem.revisions.map((r) => r.rev)).toEqual([2]);
+  expect(mem.evidence.map((e) => e.id)).toEqual(["e8", "e6"]);
+
+  // a second subject, lists, statuses
+  await s.create({ id: "t2", subject: ETF }, write({ revision: rev("t2", 1, { at: t(5), stance: "short" }), addClaims: [claim("i2", "t2", 1, "invalidation")] }));
+  put("list.all", await s.list());
+  expect((await s.list()).map((x) => x.id)).toEqual(["t2", "t1"]);
+  expect((await s.listOpen()).map((x) => x.id)).toEqual(["t2", "t1"]);
+  expect((await s.list({ limit: 1 })).map((x) => x.id)).toEqual(["t2"]);
+  expect((await s.list({ subject: BTC })).map((x) => x.id)).toEqual(["t1"]);
+
+  expect(await s.setStatus("ghost", "closed", t(6))).toBeNull();
+  expect(put("status", await s.setStatus("t1", "invalidated", t(6)))).toEqual({ ...t1r2, status: "invalidated", updatedAt: t(6) });
+  expect(await s.getOpen(BTC)).toBeNull();
+  await refused(s.appendRevision(write({ revision: rev("t1", 3) }))); // not open
+  expect((await s.list({ status: "open" })).map((x) => x.id)).toEqual(["t2"]);
+  expect((await s.list({ status: "invalidated" })).map((x) => x.id)).toEqual(["t1"]);
+  // With no open thesis, memory is the subject's last one.
+  expect((await s.memory(BTC, { revisions: 5, evidence: 0 }))!).toMatchObject({ thesis: { id: "t1", status: "invalidated" }, evidence: [] });
+
+  // The slot is free again; a revision can close its thesis in the same write.
+  await s.create({ id: "t3", subject: BTC }, write({ revision: rev("t3", 1, { at: t(7) }), addClaims: [claim("i3", "t3", 1, "invalidation")] }));
+  expect((await s.memory(BTC, { revisions: 5, evidence: 5 }))!.thesis.id).toBe("t3");
+  expect(put("close", await s.appendRevision(write({ revision: rev("t3", 2, { at: t(8), author: "operator", runId: null }), status: "closed" })))).toMatchObject({ status: "closed", headRev: 2, updatedAt: t(8) });
+  put("list.end", await s.list());
+  expect((await s.list()).map((x) => [x.id, x.status])).toEqual([["t3", "closed"], ["t1", "invalidated"], ["t2", "open"]]);
+  return out;
+}
+
+describe("ThesisStore parity", () => {
+  let mem: Record<string, unknown>;
+  let pg: Record<string, unknown>;
+  beforeAll(async () => {
+    mem = await scenario(new MemoryThesisStore());
+    const db = pgliteDb(newPglite());
+    await migrate(db, () => {});
+    pg = await scenario(new PgThesisStore(db));
+  });
+
+  test("memory and Postgres agree call for call", () => {
+    expect(Object.keys(pg)).toEqual(Object.keys(mem));
+    for (const k of Object.keys(mem)) expect({ [k]: pg[k] }).toEqual({ [k]: mem[k] });
+  });
+});
+
+test("thesisStore() is one in-memory store without a database", () => {
+  expect(thesisStore(false)).toBeInstanceOf(MemoryThesisStore);
+  expect(thesisStore(false)).toBe(thesisStore(false));
+});
+
+// postgres.js (prepare:false, fetch_types:false) JSON-encodes a param typed jsonb again and has no array params;
+// PGlite cannot reproduce either, hence the source guard (as platform/store-pg.guard.test.ts).
+test("store-pg.ts has no $N::jsonb param casts and no array params", async () => {
+  const src = await Bun.file(new URL("./store-pg.ts", import.meta.url)).text();
+  expect(src).not.toMatch(/\$\d+::jsonb/);
+  expect(src).not.toMatch(/any\(\$\d+|\$\d+::\w+\[\]/);
+});

@@ -151,10 +151,13 @@ export function evaluateCheck(check: ThesisCheck, data: CheckData): CheckResult 
 }
 
 /** Invalidation checks are phrased "true when invalidated". */
-const invalidationStatus = (s: CheckStatus): "triggered" | "clear" | "unknown" => (s === "supported" ? "triggered" : s === "contradicted" ? "clear" : "unknown");
+export const invalidationStatus = (s: CheckStatus): "triggered" | "clear" | "unknown" => (s === "supported" ? "triggered" : s === "contradicted" ? "clear" : "unknown");
+
+/** What loadCheckData reads (a ThesisDeps satisfies it); the thesis ledger passes it without an LLM. */
+export type CheckDataDeps = Pick<ThesisDeps, "now" | "observations" | "ctxs"> & { store: Pick<IntelStore, "nearestSnapshot" | "listEvents"> };
 
 /** Loads what the checks need. Every source is best effort: a failure leaves its checks unknown. */
-export async function loadCheckData(deps: ThesisDeps, checks: ThesisCheck[]): Promise<CheckData> {
+export async function loadCheckData(deps: CheckDataDeps, checks: ThesisCheck[]): Promise<CheckData> {
   const now = deps.now();
   const data: CheckData = { now: now.toISOString(), observations: {}, current: {}, prior: {}, events: [] };
   const warn = (what: string, e: unknown) => console.warn(`[intel] thesis ${what}: ${e instanceof Error ? e.message : String(e)}`);

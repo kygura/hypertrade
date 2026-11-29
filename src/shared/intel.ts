@@ -627,7 +627,7 @@ export const ThesisCheckSchema = z.discriminatedUnion("kind", [
 export type ThesisCheck = z.infer<typeof ThesisCheckSchema>;
 
 /** What a check evaluated to, and where the number came from. */
-const ThesisEvidenceSchema = z
+export const ThesisEvidenceSchema = z
   .object({
     value: z.union([Num, z.string(), z.null()]),
     source: z.object({ label: Text(120), url: z.string().trim().max(2000).optional() }).strict(),
