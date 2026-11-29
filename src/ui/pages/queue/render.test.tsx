@@ -104,3 +104,15 @@ describe('QueueView', () => {
     expect(out).not.toContain('nothing crossed the bar')
   })
 })
+
+describe('QueueView thesis marks', () => {
+  test('a marked coin shows stance and a warning mark; unmarked rows show nothing', () => {
+    const q = queueResponse({ items: [item('SOL'), item('WIF')] })
+    const marks = new Map([['SOL', { stance: 'long' as const, status: 'open' as const, warn: true }]])
+    const out = html(props(feed(q), { marks }))
+    expect(out.match(/data-thesis-mark/g)).toHaveLength(1)
+    expect(out).toContain('data-thesis-mark="warn"')
+    expect(out).toContain('thesis long ⚠')
+    expect(html(props(feed(q)))).not.toContain('data-thesis-mark')
+  })
+})

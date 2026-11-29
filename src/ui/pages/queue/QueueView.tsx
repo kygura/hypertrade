@@ -1,5 +1,6 @@
 import { AsyncBody, Badge, Button, HowToRead, PageContainer, Panel, PanelHeader, StatusDot } from '../../components'
 import type { QueueItem, QueueResponse } from '../../../shared/queue'
+import { markText, type ThesisMark } from '../coin/thesisLogic'
 import { CoinDecision } from '../coin/CoinDecision'
 import type { Feed } from '../moves/MovesView'
 import { agentLine, ageText, directionOf, emptyLine, emptyWhy, headerLine, ideasText, partsLabel, QUEUE_TERMS, queueTakeaway, recordChip, sourceChips, sourceProblemLine, splitItems, staleLine } from './logic'
@@ -23,6 +24,8 @@ export interface QueueViewProps {
   /** Desktop: the right pane shows the selected coin. */
   pane: boolean
   now: number
+  /** Coins with an open or recently invalidated thesis (one /api/thesis call); absent: no marks. */
+  marks?: ReadonlyMap<string, ThesisMark>
 }
 
 export function QueueView(p: QueueViewProps) {
@@ -125,6 +128,7 @@ function QueueList(p: QueueViewProps & { q: QueueResponse }) {
 function QueueRow({ i, ...p }: QueueViewProps & { i: QueueItem }) {
   const chip = recordChip(i.record)
   const selected = p.selected === i.coin
+  const mark = p.marks?.get(i.coin)
   const busy = p.pending.includes(i.id)
   return (
     <li data-coin={i.coin} data-state={i.state} aria-selected={selected} className={`flex items-start gap-2 px-3 py-2 border-b border-border-subtle min-w-0 ${selected ? 'bg-selected' : ''}`}>
@@ -148,6 +152,11 @@ function QueueRow({ i, ...p }: QueueViewProps & { i: QueueItem }) {
             </span>
             {i.state !== 'new' && <Badge tone="gray">{i.state}</Badge>}
             {chip && <Badge tone={chip.tone}>{chip.label}</Badge>}
+            {mark && (
+              <span data-thesis-mark={mark.warn ? 'warn' : 'ok'} className={`text-xs ${mark.warn ? 'text-amber' : 'text-text-secondary'}`} title={mark.warn ? 'a claim is contradicted or a WRONG IF triggered' : 'thesis on file'}>
+                thesis {markText(mark)}{mark.warn ? ' ⚠' : ''}
+              </span>
+            )}
           </span>
           <span className="text-sm text-text-secondary break-words">{i.reason}</span>
         </button>
